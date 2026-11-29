@@ -167,7 +167,18 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value) {
   }
   // GC can retire a file before stale indices disappear from the LSM.
   // Preserve the index and retry unknown entries at the next rewrite.
-  if (!s.IsNotFound() && !s.IsPathNotFound()) status_ = s;
+  if (!s.IsNotFound() && !s.IsPathNotFound()) {
+    if (!recovery_file_cache_) {
+      status_ = s;
+    } else if (!recovery_read_error_logged_) {
+      // Recovery must replay every index even when optional size reads fail.
+      TITAN_LOG_WARN(db_options_.info_log,
+                     "Cannot backfill blob raw size during recovery for CF %u, "
+                     "file %" PRIu64 ": %s; keeping unknown sizes",
+                     cf_id_, index.file_number, s.ToString().c_str());
+      recovery_read_error_logged_ = true;
+    }
+  }
   return kUnknownBlobRawSize;
 }
 

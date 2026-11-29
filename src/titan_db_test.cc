@@ -2417,6 +2417,44 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushReadsDurableBlobs) {
   ASSERT_GT(reads_, 0);
 }
 
+TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
+  Open();
+  for (const auto& error :
+       {Status::IOError("injected recovery backfill error"),
+        Status::Corruption("injected recovery backfill error")}) {
+    SCOPED_TRACE(error.ToString());
+    for (bool fail_first : {true, false}) {
+      SCOPED_TRACE(fail_first);
+      Seed();
+      GC();
+      options_.avoid_flush_during_recovery = false;
+      Close();
+      reads_ = 0;
+      SyncPoint::GetInstance()->SetCallBack(
+          "TitanTableBuilder::ResolveRawSize:Result", [&](void* arg) {
+            if (fail_first || reads_ > 1) *static_cast<Status*>(arg) = error;
+          });
+      auto status = TitanDB::Open(options_, dbname_, &db_);
+      SyncPoint::GetInstance()->ClearCallBack(
+          "TitanTableBuilder::ResolveRawSize:Result");
+      ASSERT_OK(status);
+      db_impl_ = reinterpret_cast<TitanDBImpl*>(db_);
+      WaitGCInitialization();
+      ASSERT_GT(reads_, 0);
+      ASSERT_NO_FATAL_FAILURE(VerifyLive());
+      auto sizes = Sizes();
+      ASSERT_EQ(fail_first ? 96 : 95,
+                std::count(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
+      Reopen();  // The unknown entries must also survive another restart.
+      ASSERT_NO_FATAL_FAILURE(VerifyLive());
+      reads_ = 0;
+      CompactAll();
+      CheckSingleOutput();
+      ASSERT_GT(reads_, 0);
+    }
+  }
+}
+
 TEST_F(RawSizePropertiesTest, DropDuringBackfillKeepsStorageAlive) {
   const auto initial_options = options_;
   for (bool before_builder : {false, true}) {
