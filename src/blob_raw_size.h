@@ -6,17 +6,7 @@
 namespace rocksdb {
 namespace titandb {
 
-extern const char kBlobRawSizesProperty[];
-extern const char kBlobRawSizeAnchorsProperty[];
-
-class BlobRawSizeScope {
- public:
-  explicit BlobRawSizeScope(const uint64_t* size);
-  ~BlobRawSizeScope();
-
- private:
-  const uint64_t* previous_;
-};
+extern const char kBlobRawSizeMapProperty[];
 
 // Per-CF, disposable state. Keys are legacy encoded BlobIndices, whose physical
 // addresses are immutable. No coupling to memtable or snapshot lifetimes.

@@ -1,5 +1,7 @@
 #include "blob_file_size_collector.h"
 
+#include <algorithm>
+
 #include "base_db_listener.h"
 
 namespace rocksdb {
@@ -45,31 +47,22 @@ bool BlobFileSizeCollector::Decode(
 
 Status BlobFileSizeCollector::AddUserKey(const Slice& key, const Slice& value,
                                          EntryType type, SequenceNumber seq,
-                                         uint64_t /* file_size */) {
-  // Range tombstones are in a separate block, outside the data iterator.
-  if (collect_raw_sizes_ && type != kEntryRangeDeletion) ++data_entries_;
-  if (type != kEntryBlobIndex) {
-    return Status::OK();
-  }
+                                         uint64_t file_size) {
+  return AddUserKeyWithTitanBlobRawSize(key, value, type, seq, file_size,
+                                        kUnknownBlobRawSize);
+}
 
-  if (collect_raw_sizes_) {
-    // Anchor at the first blob after each 128 data entries. Any unanchored
-    // blob is then fewer than 128 entries from its preceding anchor, even
-    // when long stretches of inline values separate the blobs.
-    if (data_entries_ >= next_anchor_at_) {
-      InternalKey anchor(key, seq, kTypeTitanBlobIndex);
-      PutLengthPrefixedSlice(&raw_size_anchors_, anchor.Encode());
-      PutFixed64(&raw_size_anchors_, raw_sizes_.size() / sizeof(uint64_t));
-      next_anchor_at_ = data_entries_ + 128;
-    }
-    uint64_t size = kUnknownBlobRawSize;
-    GetCurrentBlobRawSize(&size);
-    PutFixed64(&raw_sizes_, size);
-  }
+Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
+    const Slice& /*key*/, const Slice& value, EntryType type,
+    SequenceNumber /*seq*/, uint64_t /*file_size*/, uint64_t raw_size) {
+  if (type != kEntryBlobIndex) return Status::OK();
   BlobIndex index;
-  auto s = index.DecodeFrom(const_cast<Slice*>(&value));
-  if (!s.ok()) {
-    return s;
+  Slice copy = value;
+  auto s = index.DecodeFrom(&copy);
+  if (!s.ok()) return s;
+  if (collect_raw_sizes_) {
+    raw_sizes_.emplace_back(index.file_number, index.blob_handle.offset,
+                            raw_size);
   }
 
   auto iter = blob_files_size_.find(index.file_number);
@@ -85,9 +78,20 @@ Status BlobFileSizeCollector::AddUserKey(const Slice& key, const Slice& value,
 Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
   if (blob_files_size_.empty()) return Status::OK();
   if (collect_raw_sizes_) {
-    properties->emplace(kBlobRawSizesProperty, std::move(raw_sizes_));
-    properties->emplace(kBlobRawSizeAnchorsProperty,
-                        std::move(raw_size_anchors_));
+    std::sort(raw_sizes_.begin(), raw_sizes_.end());
+    std::string encoded;
+    const std::tuple<uint64_t, uint64_t, uint64_t>* previous = nullptr;
+    for (const auto& entry : raw_sizes_) {
+      // Equal addresses share a size; known lengths sort before unknown.
+      if (previous && std::get<0>(*previous) == std::get<0>(entry) &&
+          std::get<1>(*previous) == std::get<1>(entry))
+        continue;
+      PutFixed64(&encoded, std::get<0>(entry));
+      PutFixed64(&encoded, std::get<1>(entry));
+      PutFixed64(&encoded, std::get<2>(entry));
+      previous = &entry;
+    }
+    properties->emplace(kBlobRawSizeMapProperty, std::move(encoded));
   }
 
   std::string res;

@@ -25,6 +25,11 @@ TitanTableBuilder::NewCachedRecordContext(const ParsedInternalKey& ikey,
 }
 
 void TitanTableBuilder::Add(const Slice& key, const Slice& value) {
+  AddImpl(key, value, kUnknownBlobRawSize);
+}
+
+void TitanTableBuilder::AddImpl(const Slice& key, const Slice& value,
+                                uint64_t raw_size) {
   if (!ok()) return;
 
   ParsedInternalKey ikey;
@@ -70,13 +75,13 @@ void TitanTableBuilder::Add(const Slice& key, const Slice& value) {
         status_ = get_status;
         return;
       }
-      AddBase(key, ikey, value);
+      AddBase(key, ikey, value, raw_size);
     }
   } else if (ikey.type == kTypeValue &&
              cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
     bool is_small_kv = value.size() < cf_options_.min_blob_size;
     if (is_small_kv) {
-      AddBase(key, ikey, copy);
+      AddBase(key, ikey, copy, raw_size);
     } else {
       // We write to blob file and insert index
       AddBlob(ikey, copy);
@@ -113,21 +118,20 @@ void TitanTableBuilder::Add(const Slice& key, const Slice& value) {
       }
     }
     Slice another_copy = value;
-    AddBase(key, ikey, another_copy);
+    AddBase(key, ikey, another_copy, raw_size);
   } else {
     // Mainly processing kTypeMerge and kTypeTitanBlobIndex in both flushing and
     // compaction.
-    AddBase(key, ikey, copy);
+    AddBase(key, ikey, copy, raw_size);
   }
 }
 
 void TitanTableBuilder::AddBase(const Slice& key,
                                 const ParsedInternalKey& parsedKey,
-                                const Slice& value) {
-  uint64_t raw_size = kUnknownBlobRawSize;
+                                const Slice& value, uint64_t raw_size) {
   if (cf_options_.enable_blob_raw_size_properties &&
       parsedKey.type == kTypeTitanBlobIndex) {
-    raw_size = ResolveRawSize(value);
+    raw_size = ResolveRawSize(value, raw_size);
     if (!ok()) return;
   }
   // "parsedKey" was parsed from "key" (i.e., an internal key).
@@ -145,8 +149,9 @@ void TitanTableBuilder::AddBase(const Slice& key,
   }
 }
 
-uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value) {
-  if (input_raw_size_ != kUnknownBlobRawSize) return input_raw_size_;
+uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
+                                           uint64_t raw_size) {
+  if (raw_size != kUnknownBlobRawSize) return raw_size;
   uint64_t size;
   if (raw_sizes_ && raw_sizes_->Get(value, &size)) return size;
   BlobIndex index;
@@ -184,11 +189,11 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value) {
 
 void TitanTableBuilder::AddWithRawSize(const Slice& key, const Slice& value,
                                        uint64_t raw_size) {
-  // RocksDB calls all property collectors synchronously from Add, including
-  // while its compression dictionary is buffering data blocks.
-  BlobRawSizeScope scope(cf_options_.enable_blob_raw_size_properties ? &raw_size
-                                                                     : nullptr);
-  base_builder_->Add(key, value);
+  if (cf_options_.enable_blob_raw_size_properties) {
+    base_builder_->AddWithTitanBlobRawSize(key, value, raw_size);
+  } else {
+    base_builder_->Add(key, value);
+  }
 }
 
 void TitanTableBuilder::AddBlob(const ParsedInternalKey& ikey,

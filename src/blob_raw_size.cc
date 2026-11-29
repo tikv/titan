@@ -6,21 +6,7 @@
 namespace rocksdb {
 namespace titandb {
 
-const char kBlobRawSizesProperty[] = "TitanDB.blob_raw_sizes.v1";
-const char kBlobRawSizeAnchorsProperty[] = "TitanDB.blob_raw_size_anchors.v1";
-static thread_local const uint64_t* current_raw_size = nullptr;
-
-bool GetCurrentBlobRawSize(uint64_t* size) {
-  if (!current_raw_size) return false;
-  *size = *current_raw_size;
-  return true;
-}
-
-BlobRawSizeScope::BlobRawSizeScope(const uint64_t* size)
-    : previous_(current_raw_size) {
-  current_raw_size = size;
-}
-BlobRawSizeScope::~BlobRawSizeScope() { current_raw_size = previous_; }
+const char kBlobRawSizeMapProperty[] = "TitanDB.blob_raw_size_map.v1";
 
 void BlobRawSizeState::Put(const Slice& index, uint64_t size) {
   static const Cache::CacheItemHelper helper(CacheEntryRole::kMisc,

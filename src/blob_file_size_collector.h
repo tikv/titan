@@ -1,5 +1,8 @@
 #pragma once
 
+#include <tuple>
+#include <vector>
+
 #include "rocksdb/listener.h"
 #include "rocksdb/table_properties.h"
 #include "util/coding.h"
@@ -37,6 +40,10 @@ class BlobFileSizeCollector final : public TablePropertiesCollector {
 
   Status AddUserKey(const Slice& key, const Slice& value, EntryType type,
                     SequenceNumber seq, uint64_t file_size) override;
+  Status AddUserKeyWithTitanBlobRawSize(const Slice& key, const Slice& value,
+                                        EntryType type, SequenceNumber seq,
+                                        uint64_t file_size,
+                                        uint64_t raw_size) override;
   Status Finish(UserCollectedProperties* properties) override;
   UserCollectedProperties GetReadableProperties() const override {
     return UserCollectedProperties();
@@ -45,10 +52,8 @@ class BlobFileSizeCollector final : public TablePropertiesCollector {
 
  private:
   bool collect_raw_sizes_;
-  std::string raw_sizes_;
-  std::string raw_size_anchors_;
-  uint64_t data_entries_ = 0;
-  uint64_t next_anchor_at_ = 0;
+  // Sorted at Finish by (file number, offset, raw size).
+  std::vector<std::tuple<uint64_t, uint64_t, uint64_t>> raw_sizes_;
   std::map<uint64_t, uint64_t> blob_files_size_;
 };
 

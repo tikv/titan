@@ -46,9 +46,7 @@ class TitanTableBuilder : public TableBuilder {
   void Add(const Slice& key, const Slice& value) override;
   void AddWithTitanBlobRawSize(const Slice& key, const Slice& value,
                                uint64_t raw_size) override {
-    input_raw_size_ = raw_size;
-    Add(key, value);
-    input_raw_size_ = kUnknownBlobRawSize;
+    AddImpl(key, value, raw_size);
   }
 
   Status status() const override;
@@ -97,15 +95,15 @@ class TitanTableBuilder : public TableBuilder {
   Status GetBlobRecord(const BlobIndex& index, BlobRecord* record,
                        OwnedSlice* buffer);
 
+  void AddImpl(const Slice& key, const Slice& value, uint64_t raw_size);
   void AddBase(const Slice& key, const ParsedInternalKey& parsedKey,
-               const Slice& value);
+               const Slice& value, uint64_t raw_size);
 
-  uint64_t ResolveRawSize(const Slice& value);
+  uint64_t ResolveRawSize(const Slice& value, uint64_t raw_size);
   void AddWithRawSize(const Slice& key, const Slice& value, uint64_t raw_size);
   void DeleteUnfinishedBlobs();
 
   std::shared_ptr<BlobRawSizeState> raw_sizes_;
-  uint64_t input_raw_size_ = kUnknownBlobRawSize;
   Status status_;
   uint32_t cf_id_;
   TitanDBOptions db_options_;
