@@ -145,6 +145,38 @@ TEST_F(BlobFileSizeCollectorTest, Basic) {
   ASSERT_EQ(kNumEntries / 2 * 10, result[kSecondFileNumber]);
 }
 
+TEST_F(BlobFileSizeCollectorTest, UnknownSizesDoNotAffectFileAccounting) {
+  for (bool all_unknown : {false, true}) {
+    BlobFileSizeCollector collector(true);
+    for (uint64_t i = 0; i < 3; ++i) {
+      BlobIndex index;
+      index.file_number = 1;
+      index.blob_handle.offset = i * 10;
+      index.blob_handle.size = 10;
+      std::string value;
+      index.EncodeTo(&value);
+      ASSERT_OK(collector.AddUserKeyWithTitanBlobRawSize(
+          "key", value, kEntryBlobIndex, 0, 0,
+          all_unknown || i == 1 ? kUnknownBlobRawSize : i * 100));
+    }
+    UserCollectedProperties properties;
+    ASSERT_OK(collector.Finish(&properties));
+    Slice encoded(properties.at(BlobFileSizeCollector::kPropertiesName));
+    std::map<uint64_t, uint64_t> file_sizes;
+    ASSERT_TRUE(BlobFileSizeCollector::Decode(&encoded, &file_sizes));
+    ASSERT_EQ(30, file_sizes.at(1));
+    if (all_unknown) {
+      ASSERT_EQ(0, properties.count(kBlobRawSizeMapProperty));
+    } else {
+      const auto& entries = properties.at(kBlobRawSizeMapProperty);
+      ASSERT_EQ(48, entries.size());
+      ASSERT_EQ(0, DecodeFixed64(entries.data() + 16));
+      ASSERT_EQ(20, DecodeFixed64(entries.data() + 32));
+      ASSERT_EQ(200, DecodeFixed64(entries.data() + 40));
+    }
+  }
+}
+
 }  // namespace titandb
 }  // namespace rocksdb
 

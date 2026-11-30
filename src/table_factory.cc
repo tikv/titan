@@ -1,6 +1,7 @@
 #include "table_factory.h"
 
 #include "db_impl.h"
+#include "raw_size_iterator.h"
 #include "table_builder.h"
 
 namespace rocksdb {
@@ -16,20 +17,36 @@ Status TitanTableFactory::NewTableReader(
                                        prefetch_index_and_filter_in_cache);
 }
 
+InternalIterator *TitanTableFactory::WrapCompactionIterator(
+    InternalIterator *input, const InternalKeyComparator &comparator,
+    std::shared_ptr<const TableProperties> properties, Arena *arena) const {
+  // Current compaction inputs are heap allocated. Keep other allocation
+  // modes unwrapped; the builder can still backfill missing sizes.
+  if (!cf_options_.enable_blob_raw_size_properties || arena) return input;
+  return NewRawSizeIterator(input, std::move(properties));
+}
+
 TableBuilder *TitanTableFactory::NewTableBuilder(
     const TableBuilderOptions &options, WritableFileWriter *file) const {
   std::unique_ptr<TableBuilder> base_builder(
       base_factory_->NewTableBuilder(options, file));
-  // When opening base DB, it may trigger flush L0. But blob_file_set_ is not
-  // opened yet, then it would write to the uninitialized manifest writer. So do
-  // not enable titan table builder now.
+  // WAL replay may flush before Titan's manifest opens. Keep values/indices
+  // unchanged and forward unknown blob lengths to collectors. Compaction can
+  // backfill them after recovery.
   if (!blob_file_set_->IsOpened()) {
-    return base_builder.release();
+    if (!cf_options_.enable_blob_raw_size_properties)
+      return base_builder.release();
+    auto recovery_options = cf_options_;
+    recovery_options.blob_run_mode = TitanBlobRunMode::kReadOnly;
+    return new TitanTableBuilder(options.column_family_id, db_options_,
+                                 recovery_options, std::move(base_builder),
+                                 blob_manager_, {}, stats_, 0,
+                                 options.level_at_creation);
   }
   TitanCFOptions cf_options = cf_options_;
   cf_options.UpdateMutableOptions(mutable_cf_options_);
 
-  std::weak_ptr<BlobStorage> blob_storage;
+  std::shared_ptr<BlobStorage> blob_storage;
 
   // since we force use dynamic_level_bytes=true when level_merge=true, the last
   // level of a cf is always cf_options.num_levels - 1.
@@ -37,7 +54,8 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
 
   {
     MutexLock l(db_mutex_);
-    blob_storage = blob_file_set_->GetBlobStorage(options.column_family_id);
+    blob_storage =
+        blob_file_set_->GetBlobStorage(options.column_family_id).lock();
   }
 
   return new TitanTableBuilder(

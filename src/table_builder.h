@@ -25,12 +25,23 @@ class TitanTableBuilder : public TableBuilder {
         cf_options_(cf_options),
         base_builder_(std::move(base_builder)),
         blob_manager_(blob_manager),
-        blob_storage_(blob_storage),
+        blob_storage_(blob_storage.lock()),
         stats_(stats),
         target_level_(target_level),
-        merge_level_(merge_level) {}
+        merge_level_(merge_level) {
+    auto storage = blob_storage_;
+    if (!storage && cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
+      status_ = Status::ColumnFamilyDropped();
+      return;
+    }
+    if (storage) raw_size_cache_ = storage->raw_size_cache();
+  }
 
   void Add(const Slice& key, const Slice& value) override;
+  void AddWithTitanBlobRawSize(const Slice& key, const Slice& value,
+                               uint64_t raw_size) override {
+    AddImpl(key, value, raw_size);
+  }
 
   Status status() const override;
 
@@ -78,9 +89,15 @@ class TitanTableBuilder : public TableBuilder {
   Status GetBlobRecord(const BlobIndex& index, BlobRecord* record,
                        OwnedSlice* buffer);
 
+  void AddImpl(const Slice& key, const Slice& value, uint64_t raw_size);
   void AddBase(const Slice& key, const ParsedInternalKey& parsedKey,
-               const Slice& value);
+               const Slice& value, uint64_t raw_size);
 
+  uint64_t ResolveRawSize(const Slice& value, uint64_t raw_size);
+  void AddWithRawSize(const Slice& key, const Slice& value, uint64_t raw_size);
+  void DeleteUnfinishedBlobs();
+
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   Status status_;
   uint32_t cf_id_;
   TitanDBOptions db_options_;
@@ -89,10 +106,12 @@ class TitanTableBuilder : public TableBuilder {
   std::unique_ptr<BlobFileHandle> blob_handle_;
   std::shared_ptr<BlobFileManager> blob_manager_;
   std::unique_ptr<BlobFileBuilder> blob_builder_;
-  std::weak_ptr<BlobStorage> blob_storage_;
+  // A dropped CF can still have a builder completing its current entry.
+  std::shared_ptr<BlobStorage> blob_storage_;
   std::vector<
       std::pair<std::shared_ptr<BlobFileMeta>, std::unique_ptr<BlobFileHandle>>>
       finished_blobs_;
+  bool raw_size_read_error_logged_ = false;
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;
   TitanStats* stats_;
