@@ -14,6 +14,9 @@ BlobAddress Address(const char* entry) {
   return {DecodeFixed64(entry), DecodeFixed64(entry + sizeof(uint64_t))};
 }
 
+// Attach a size hint to the current input record. Address lookup remains valid
+// across subcompaction seeks, filter skips and multiple versions of one key;
+// it requires no position counter tied to how the SST is traversed.
 class RawSizeIterator final : public InternalIterator {
  public:
   RawSizeIterator(InternalIterator* input,
@@ -41,6 +44,8 @@ class RawSizeIterator final : public InternalIterator {
         ExtractValueType(key()) != kTypeTitanBlobIndex)
       return kUnknownBlobRawSize;
     BlobIndex index;
+    // Decode this iterator's current value so the hint always belongs to the
+    // exact BlobIndex being forwarded to CompactionIterator.
     Slice value = input_->value();
     if (!index.DecodeFrom(&value).ok()) return kUnknownBlobRawSize;
     BlobAddress address{index.file_number, index.blob_handle.offset};
@@ -72,6 +77,8 @@ InternalIterator* NewRawSizeIterator(
     std::shared_ptr<const TableProperties> properties) {
   if (!properties) return input;
   const auto& props = properties->user_collected_properties;
+  // Plain SSTs need no wrapper. Legacy SSTs and omitted unknown entries use
+  // the default unknown hint, which the output builder can backfill.
   auto sizes = props.find(kBlobRawSizeMapProperty);
   if (sizes == props.end() || sizes->second.empty() ||
       sizes->second.size() % kEntrySize != 0)

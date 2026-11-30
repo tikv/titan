@@ -147,6 +147,9 @@ void TitanTableBuilder::AddBase(const Slice& key,
 
 uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
                                            uint64_t raw_size) {
+  // Reuse input-SST metadata first, then GC's disposable size cache. Legacy
+  // SSTs and GC indices after cache loss need a blob read to obtain the value
+  // length, avoiding an estimate of old blobs with a recent global factor.
   if (raw_size != kUnknownBlobRawSize) return raw_size;
   uint64_t size;
   if (raw_sizes_ && raw_sizes_->Get(value, &size)) return size;
@@ -159,6 +162,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   TEST_SYNC_POINT("TitanTableBuilder::ResolveRawSize:ReadBlob");
   uint64_t prev_read = 0, prev_written = 0;
   SavePrevIOBytes(&prev_read, &prev_written);
+  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_READS);
   auto s = GetBlobRecord(index, &record, &buffer);
   UpdateIOBytes(prev_read, prev_written, &io_bytes_read_, &io_bytes_written_);
   TEST_SYNC_POINT_CALLBACK("TitanTableBuilder::ResolveRawSize:Result", &s);
@@ -166,8 +170,11 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
     bytes_read_ += record.size();
     return record.value.size();
   }
-  // Size reads are auxiliary: retain the index and retry at the next rewrite.
-  // Missing files are expected for stale indices after GC.
+  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_READ_FAILURES);
+  // Size reads are auxiliary: preserve the index so statistics collection
+  // cannot block flush, compaction or WAL recovery. Missing files are expected
+  // for stale indices after GC; other read errors are logged. TiKV uses the
+  // encoded blob length for this output, and a later rewrite can retry.
   if (!s.IsNotFound() && !s.IsPathNotFound() && !raw_size_read_error_logged_) {
     TITAN_LOG_WARN(db_options_.info_log,
                    "Cannot backfill blob raw size for CF %u, file %" PRIu64
@@ -181,6 +188,9 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
 void TitanTableBuilder::AddWithRawSize(const Slice& key, const Slice& value,
                                        uint64_t raw_size) {
   if (cf_options_.enable_blob_raw_size_properties) {
+    // The same callback feeds Titan's persistent size map and TiKV's range
+    // index. Forward unknown explicitly too: Rust must receive Some(MAX),
+    // which uses encoded length, rather than None, which selects old estimates.
     base_builder_->AddWithTitanBlobRawSize(key, value, raw_size);
   } else {
     base_builder_->Add(key, value);
@@ -268,6 +278,8 @@ void TitanTableBuilder::AddBlobResultsToBase(
       ikey.type = kTypeTitanBlobIndex;
       std::string index_key;
       AppendInternalKey(&index_key, ikey);
+      // The context pairs the newly assigned address with its original value
+      // length, including when dictionary buffering delays blob output.
       AddWithRawSize(index_key, index_value, ctx->raw_value_size);
     }
   }

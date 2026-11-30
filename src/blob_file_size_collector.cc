@@ -60,6 +60,8 @@ Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
   Slice copy = value;
   auto s = index.DecodeFrom(&copy);
   if (!s.ok()) return s;
+  // A missing map entry is already retryable; persisting an unknown sentinel
+  // adds no information. The existing GC file accounting below includes it.
   if (collect_raw_sizes_ && raw_size != kUnknownBlobRawSize) {
     raw_sizes_.emplace_back(index.file_number, index.blob_handle.offset,
                             raw_size);
@@ -78,6 +80,9 @@ Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
 Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
   if (blob_files_size_.empty()) return Status::OK();
   if (!raw_sizes_.empty()) {
+    // Entries arrive in key order, which GC can decouple from blob addresses.
+    // Sort once so future compactions can query the shared property buffer
+    // directly, without another SST scan or an auxiliary hash table.
     std::sort(raw_sizes_.begin(), raw_sizes_.end());
     std::string encoded;
     const std::tuple<uint64_t, uint64_t, uint64_t>* previous = nullptr;

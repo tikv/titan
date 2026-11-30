@@ -74,6 +74,8 @@ void BlobFileBuilder::Add(const BlobRecord& record,
                           std::unique_ptr<BlobRecordContext> ctx,
                           OutContexts* out_ctx) {
   if (!ok()) return;
+  // Capture the value length before compression. Dictionary training can delay
+  // output, so keep it in the same context that receives the new BlobIndex.
   ctx->raw_value_size = record.value.size();
   std::string key = record.key.ToString();
   if (builder_state_ == BuilderState::kBuffered) {

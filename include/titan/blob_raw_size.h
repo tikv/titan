@@ -6,7 +6,9 @@
 namespace rocksdb {
 namespace titandb {
 
-// Reserved size for an obsolete index whose blob is no longer available.
+// In-memory hint for a missing raw length, including failed auxiliary reads.
+// Zero is a known empty value. Unknown lengths are omitted from the SST property;
+// a later rewrite retries when its address lookup finds no entry.
 constexpr uint64_t kUnknownBlobRawSize = std::numeric_limits<uint64_t>::max();
 
 }  // namespace titandb

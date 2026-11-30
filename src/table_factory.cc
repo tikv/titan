@@ -30,9 +30,9 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
     const TableBuilderOptions &options, WritableFileWriter *file) const {
   std::unique_ptr<TableBuilder> base_builder(
       base_factory_->NewTableBuilder(options, file));
-  // When opening base DB, it may trigger flush L0. But blob_file_set_ is not
-  // opened yet, then it would write to the uninitialized manifest writer. So do
-  // not enable titan table builder now.
+  // WAL replay may flush before Titan's manifest opens. A normal Titan builder
+  // could write through an uninitialized manifest, so recovery must preserve
+  // the existing values/indices and restrict raw-size backfill to blob reads.
   if (!blob_file_set_->IsOpened()) {
     if (!cf_options_.enable_blob_raw_size_properties)
       return base_builder.release();

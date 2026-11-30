@@ -310,6 +310,8 @@ void BlobGCJob::BatchWriteNewIndices(BlobFileBuilder::OutContexts& contexts,
       return;
     }
     blob_index.EncodeTo(&index_entry);
+    // Keep the WAL/index encoding readable by older versions. Flush can reuse
+    // this value length; after eviction/restart it can read the new blob again.
     if (raw_sizes_) raw_sizes_->Put(index_entry, ctx->raw_value_size);
     // Store WriteBatch for rewriting new Key-Index pairs to LSM
     GarbageCollectionWriteCallback callback(cfh, ikey.user_key.ToString(),

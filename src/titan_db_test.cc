@@ -2267,6 +2267,12 @@ class RawSizePropertiesTest : public TitanDBTest {
   void GC() {
     ASSERT_OK(db_impl_->TEST_StartGC(db_->DefaultColumnFamily()->GetID()));
   }
+  uint64_t BackfillReads() {
+    return options_.statistics->getTickerCount(TITAN_BLOB_RAW_SIZE_READS);
+  }
+  uint64_t BackfillReadFailures() {
+    return options_.statistics->getTickerCount(TITAN_BLOB_RAW_SIZE_READ_FAILURES);
+  }
   void VerifyLive() {
     for (int i = 0; i < 96; ++i) {
       std::string value;
@@ -2381,11 +2387,15 @@ TEST_F(RawSizePropertiesTest, GCCacheHitEvictionAndWALRecovery) {
   GC();
   Flush();
   ASSERT_EQ(0, reads_);  // GC supplied lengths; no reread at flush.
+  ASSERT_EQ(0, BackfillReads());
+  ASSERT_EQ(0, BackfillReadFailures());
   Seed();                // Supply multiple eligible files for the next GC.
   GC();
   GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
   Flush();
   ASSERT_GT(reads_, 0);
+  ASSERT_EQ(reads_, BackfillReads());
+  ASSERT_EQ(0, BackfillReadFailures());
   CompactAll();
   CheckSingleOutput();
   Seed();
@@ -2425,6 +2435,8 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
       Seed();
       GC();
       const auto known_sizes = Sizes().size();
+      const auto reads_before = BackfillReads();
+      const auto failures_before = BackfillReadFailures();
       options_.avoid_flush_during_recovery = false;
       Close();
       reads_ = 0;
@@ -2441,6 +2453,9 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
       ASSERT_GT(reads_, 0);
       ASSERT_NO_FATAL_FAILURE(VerifyLive());
       auto sizes = Sizes();
+      ASSERT_EQ(reads_, BackfillReads() - reads_before);
+      ASSERT_EQ(reads_ - (fail_first ? 0 : 1),
+                BackfillReadFailures() - failures_before);
       ASSERT_EQ(known_sizes + (fail_first ? 0 : 1), sizes.size());
       ASSERT_EQ(0, std::count(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
       Reopen();  // Missing size hints must remain retryable across restart.
@@ -2743,6 +2758,8 @@ TEST_F(RawSizePropertiesTest, UnknownLiveEntryIsRetried) {
     GC();
     GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
     const auto known_sizes = Sizes().size();
+    const auto reads_before = BackfillReads();
+    const auto failures_before = BackfillReadFailures();
     reads_ = 0;
     SyncPoint::GetInstance()->SetCallBack(
         "TitanTableBuilder::ResolveRawSize:Result",
@@ -2750,6 +2767,8 @@ TEST_F(RawSizePropertiesTest, UnknownLiveEntryIsRetried) {
     Flush();
     ASSERT_GT(reads_, 0);
     ASSERT_EQ(known_sizes, Sizes().size());
+    ASSERT_EQ(reads_, BackfillReads() - reads_before);
+    ASSERT_EQ(reads_, BackfillReadFailures() - failures_before);
     SyncPoint::GetInstance()->ClearCallBack(
         "TitanTableBuilder::ResolveRawSize:Result");
     VerifyLive();
