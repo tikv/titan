@@ -60,7 +60,7 @@ Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
   Slice copy = value;
   auto s = index.DecodeFrom(&copy);
   if (!s.ok()) return s;
-  if (collect_raw_sizes_) {
+  if (collect_raw_sizes_ && raw_size != kUnknownBlobRawSize) {
     raw_sizes_.emplace_back(index.file_number, index.blob_handle.offset,
                             raw_size);
   }
@@ -77,12 +77,12 @@ Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
 
 Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
   if (blob_files_size_.empty()) return Status::OK();
-  if (collect_raw_sizes_) {
+  if (!raw_sizes_.empty()) {
     std::sort(raw_sizes_.begin(), raw_sizes_.end());
     std::string encoded;
     const std::tuple<uint64_t, uint64_t, uint64_t>* previous = nullptr;
     for (const auto& entry : raw_sizes_) {
-      // Equal addresses share a size; known lengths sort before unknown.
+      // Multiple versions can refer to the same blob address.
       if (previous && std::get<0>(*previous) == std::get<0>(entry) &&
           std::get<1>(*previous) == std::get<1>(entry))
         continue;

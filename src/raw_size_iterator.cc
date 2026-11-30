@@ -76,13 +76,14 @@ InternalIterator* NewRawSizeIterator(
   if (sizes == props.end() || sizes->second.empty() ||
       sizes->second.size() % kEntrySize != 0)
     return input;
-  const auto& map = sizes->second;
-  for (size_t i = kEntrySize; i < map.size(); i += kEntrySize) {
-    if (Address(map.data() + i) <= Address(map.data() + i - kEntrySize))
+  const auto& raw_size_entries = sizes->second;
+  for (size_t i = kEntrySize; i < raw_size_entries.size(); i += kEntrySize) {
+    if (Address(raw_size_entries.data() + i) <=
+        Address(raw_size_entries.data() + i - kEntrySize))
       return input;
   }
   TEST_SYNC_POINT("RawSizeIterator::Created");
-  return new RawSizeIterator(input, std::move(properties), map);
+  return new RawSizeIterator(input, std::move(properties), raw_size_entries);
 }
 }  // namespace titandb
 }  // namespace rocksdb

@@ -2289,8 +2289,6 @@ class RawSizePropertiesTest : public TitanDBTest {
       auto entry =
           table.second->user_collected_properties.find(kBlobRawSizeMapProperty);
       if (entry == table.second->user_collected_properties.end()) {
-        EXPECT_EQ(0, table.second->user_collected_properties.count(
-                         BlobFileSizeCollector::kPropertiesName));
         continue;
       }
       Slice map(entry->second);
@@ -2426,6 +2424,7 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
       SCOPED_TRACE(fail_first);
       Seed();
       GC();
+      const auto known_sizes = Sizes().size();
       options_.avoid_flush_during_recovery = false;
       Close();
       reads_ = 0;
@@ -2442,9 +2441,9 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
       ASSERT_GT(reads_, 0);
       ASSERT_NO_FATAL_FAILURE(VerifyLive());
       auto sizes = Sizes();
-      ASSERT_EQ(fail_first ? 96 : 95,
-                std::count(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
-      Reopen();  // The unknown entries must also survive another restart.
+      ASSERT_EQ(known_sizes + (fail_first ? 0 : 1), sizes.size());
+      ASSERT_EQ(0, std::count(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
+      Reopen();  // Missing size hints must remain retryable across restart.
       ASSERT_NO_FATAL_FAILURE(VerifyLive());
       reads_ = 0;
       CompactAll();
@@ -2574,54 +2573,63 @@ TEST_F(RawSizePropertiesTest, ReclaimedLegacyBlobStaysUnknown) {
   ASSERT_OK(db_->Put(WriteOptions(), "advance-sequence", "inline"));
   ASSERT_OK(db_impl_->TEST_PurgeObsoleteFiles());
   CompactFiles();  // Explicit SST-only compaction excludes the memtable.
-  auto sizes = Sizes();
-  ASSERT_NE(sizes.end(),
-            std::find(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
+  ASSERT_TRUE(Sizes().empty());
   VerifyLive();
   Flush();
   CompactAll();
   CheckSingleOutput();  // The replacement indices have real lengths.
 }
 
-TEST_F(RawSizePropertiesTest, CorruptLegacyBlobFailsCompaction) {
+TEST_F(RawSizePropertiesTest, CorruptLegacyBlobKeepsIndex) {
   options_.enable_blob_raw_size_properties = false;
   options_.min_blob_size = 65536;
   Open();
-  Seed();  // Inline inputs will create output blobs before the later error.
+  Seed();  // Inline inputs create output blobs before the failed size read.
   ASSERT_OK(db_->Put(WriteOptions(), "zz", std::string(70000, 'z')));
   Flush();
   options_.enable_blob_raw_size_properties = true;
   options_.min_blob_size = 32;
-  options_.blob_file_target_size =
-      1024;  // Also exercise rotated output cleanup.
+  options_.blob_file_target_size = 1024;
   Reopen();
-  auto blob_files = [&] {
-    std::vector<std::string> files, blobs;
-    EXPECT_OK(env_->GetChildren(options_.dirname, &files));
-    for (const auto& file : files) {
-      if (file.size() > 5 && file.substr(file.size() - 5) == ".blob")
-        blobs.push_back(file);
-    }
-    std::sort(blobs.begin(), blobs.end());
-    return blobs;
-  };
-  const auto original_blobs = blob_files();
-  std::vector<LiveFileMetaData> before, after;
-  db_->GetLiveFilesMetaData(&before);
   SyncPoint::GetInstance()->SetCallBack(
       "BlobDecoder::DecodeRecord",
       [](void* arg) { ++*static_cast<uint32_t*>(arg); });
-  std::vector<std::string> inputs;
-  for (const auto& file : before) inputs.push_back(file.name);
-  auto status = db_->CompactFiles(CompactionOptions(), inputs, 6);
-  ASSERT_TRUE(status.IsCorruption()) << status.ToString();
+  CompactFiles();
   ASSERT_GT(reads_, 0);
+  ASSERT_EQ(96, Sizes().size());  // The unreadable zz blob has no size entry.
   SyncPoint::GetInstance()->ClearCallBack("BlobDecoder::DecodeRecord");
-  db_->GetLiveFilesMetaData(&after);
-  ASSERT_EQ(before.size(), after.size());
-  ASSERT_EQ(original_blobs, blob_files());
-  for (size_t i = 0; i < before.size(); ++i)
-    ASSERT_EQ(before[i].name, after[i].name);
+  VerifyLive();
+  std::string value;
+  ASSERT_OK(db_->Get(ReadOptions(), "zz", &value));
+  ASSERT_EQ(std::string(70000, 'z'), value);
+  CompactAll();
+  ASSERT_EQ(97, Sizes().size());  // A later rewrite fills the missing size.
+}
+
+TEST_F(RawSizePropertiesTest, FallbackReadErrorsKeepSizeHints) {
+  options_.enable_blob_raw_size_properties = false;
+  Open();
+  Seed();
+  options_.enable_blob_raw_size_properties = true;
+  Reopen();
+  ASSERT_OK(db_->Put(WriteOptions(), "zz", std::string(70000, 'z')));
+  Flush();
+  options_.blob_run_mode = TitanBlobRunMode::kFallback;
+  Reopen();
+  reads_ = 0;
+  SyncPoint::GetInstance()->SetCallBack(
+      "BlobDecoder::DecodeRecord",
+      [](void* arg) { ++*static_cast<uint32_t*>(arg); });
+  CompactFiles();
+  ASSERT_EQ(0, reads_);  // No auxiliary retry of the failed fallback reads.
+  ASSERT_EQ(std::vector<uint64_t>({70000}), Sizes());
+  SyncPoint::GetInstance()->ClearCallBack("BlobDecoder::DecodeRecord");
+  VerifyLive();
+  std::string value;
+  ASSERT_OK(db_->Get(ReadOptions(), "zz", &value));
+  ASSERT_EQ(std::string(70000, 'z'), value);
+  CompactAll();
+  ASSERT_TRUE(Sizes().empty());  // Successful fallback writes inline values.
   VerifyLive();
 }
 
@@ -2727,26 +2735,29 @@ TEST_F(RawSizePropertiesTest, BlobWriteErrorIsPreserved) {
 
 TEST_F(RawSizePropertiesTest, UnknownLiveEntryIsRetried) {
   Open();
-  Seed();
-  GC();
-  GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
-  // Simulate a transient missing-file response; the live blob remains on disk.
-  // Its unknown array slot must be retried on the subsequent compaction.
-  SyncPoint::GetInstance()->SetCallBack(
-      "TitanTableBuilder::ResolveRawSize:Result", [](void* arg) {
-        *static_cast<Status*>(arg) =
-            Status::NotFound("injected for retry test");
-      });
-  Flush();
-  auto sizes = Sizes();
-  ASSERT_NE(sizes.end(),
-            std::find(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
-  SyncPoint::GetInstance()->ClearCallBack(
-      "TitanTableBuilder::ResolveRawSize:Result");
-  reads_ = 0;
-  CompactAll();
-  CheckSingleOutput();
-  ASSERT_GT(reads_, 0);
+  for (const auto& error : {Status::NotFound("injected missing blob"),
+                            Status::IOError("injected read error"),
+                            Status::Corruption("injected corrupt blob")}) {
+    SCOPED_TRACE(error.ToString());
+    Seed();
+    GC();
+    GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
+    const auto known_sizes = Sizes().size();
+    reads_ = 0;
+    SyncPoint::GetInstance()->SetCallBack(
+        "TitanTableBuilder::ResolveRawSize:Result",
+        [&](void* arg) { *static_cast<Status*>(arg) = error; });
+    Flush();
+    ASSERT_GT(reads_, 0);
+    ASSERT_EQ(known_sizes, Sizes().size());
+    SyncPoint::GetInstance()->ClearCallBack(
+        "TitanTableBuilder::ResolveRawSize:Result");
+    VerifyLive();
+    reads_ = 0;
+    CompactAll();
+    CheckSingleOutput();
+    ASSERT_GT(reads_, 0);
+  }
 }
 
 TEST_F(RawSizePropertiesTest, PlainSSTHasNoRawSizeWork) {
@@ -2778,7 +2789,8 @@ TEST_F(RawSizePropertiesTest, AddressMapSeekAndLegacyProperties) {
     bool blob = i % 3 == 0 && (i < 700 || i > 2100);
     for (int seq : {2, 1}) {
       InternalKey key(GenKey(i), seq, blob ? kTypeTitanBlobIndex : kTypeValue);
-      uint64_t raw_size = blob ? i * 10 + seq : kUnknownBlobRawSize;
+      uint64_t raw_size = blob && i % 11 != 0 ? i * 10 + seq
+                                               : kUnknownBlobRawSize;
       std::string value = "inline";
       if (blob) {
         BlobIndex index;
@@ -2798,7 +2810,7 @@ TEST_F(RawSizePropertiesTest, AddressMapSeekAndLegacyProperties) {
   }
   // A duplicate address with an unknown size must preserve the known value.
   ASSERT_OK(collector.AddUserKeyWithTitanBlobRawSize(
-      GenKey(0), values[0], kEntryBlobIndex, 1, 0, kUnknownBlobRawSize));
+      GenKey(3), values[6], kEntryBlobIndex, 1, 0, kUnknownBlobRawSize));
   auto properties = std::make_shared<TableProperties>();
   ASSERT_OK(collector.Finish(&properties->user_collected_properties));
   ASSERT_EQ(0, properties->user_collected_properties.count(

@@ -70,12 +70,8 @@ void TitanTableBuilder::AddImpl(const Slice& key, const Slice& value,
       // output.
       // TODO: return error if it is indeed an error.
       assert(blob_builder_ == nullptr);
-      if (raw_sizes_ && !get_status.IsNotFound() &&
-          !get_status.IsPathNotFound()) {
-        status_ = get_status;
-        return;
-      }
-      AddBase(key, ikey, value, raw_size);
+      // Retain the index and its size hint without repeating the failed read.
+      AddWithRawSize(key, value, raw_size);
     }
   } else if (ikey.type == kTypeValue &&
              cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
@@ -170,19 +166,14 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
     bytes_read_ += record.size();
     return record.value.size();
   }
-  // GC can retire a file before stale indices disappear from the LSM.
-  // Preserve the index and retry unknown entries at the next rewrite.
-  if (!s.IsNotFound() && !s.IsPathNotFound()) {
-    if (!recovery_file_cache_) {
-      status_ = s;
-    } else if (!recovery_read_error_logged_) {
-      // Recovery must replay every index even when optional size reads fail.
-      TITAN_LOG_WARN(db_options_.info_log,
-                     "Cannot backfill blob raw size during recovery for CF %u, "
-                     "file %" PRIu64 ": %s; keeping unknown sizes",
-                     cf_id_, index.file_number, s.ToString().c_str());
-      recovery_read_error_logged_ = true;
-    }
+  // Size reads are auxiliary: retain the index and retry at the next rewrite.
+  // Missing files are expected for stale indices after GC.
+  if (!s.IsNotFound() && !s.IsPathNotFound() && !raw_size_read_error_logged_) {
+    TITAN_LOG_WARN(db_options_.info_log,
+                   "Cannot backfill blob raw size for CF %u, file %" PRIu64
+                   ": %s; keeping unknown sizes",
+                   cf_id_, index.file_number, s.ToString().c_str());
+    raw_size_read_error_logged_ = true;
   }
   return kUnknownBlobRawSize;
 }

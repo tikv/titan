@@ -119,7 +119,7 @@ class TitanTableBuilder : public TableBuilder {
       finished_blobs_;
   // Must outlive prefetchers, whose cleanup releases handles in this cache.
   std::unique_ptr<BlobFileCache> recovery_file_cache_;
-  bool recovery_read_error_logged_ = false;
+  bool raw_size_read_error_logged_ = false;
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;
   TitanStats* stats_;
