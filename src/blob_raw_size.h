@@ -17,9 +17,9 @@ extern const char kBlobRawSizeMapProperty[];
 // Keys are encoded BlobIndices with immutable physical addresses, so entries
 // need no memtable/snapshot lifetime tracking. On eviction or restart, flush
 // tries to read the durable blob; this cache owns only size hints.
-class BlobRawSizeState {
+class BlobRawSizeCache {
  public:
-  BlobRawSizeState() : cache(NewLRUCache(8 << 20)) {}
+  BlobRawSizeCache() : cache(NewLRUCache(8 << 20)) {}
   void Put(const Slice& index, uint64_t size);
   bool Get(const Slice& index, uint64_t* size);
   // Bounded GC-to-flush cache. Eviction only causes a blob read.

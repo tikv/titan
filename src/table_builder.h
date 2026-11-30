@@ -34,8 +34,8 @@ class TitanTableBuilder : public TableBuilder {
       status_ = Status::ColumnFamilyDropped();
       return;
     }
-    if (storage && storage->raw_sizes()) {
-      raw_sizes_ = storage->raw_sizes();
+    if (storage && storage->raw_size_cache()) {
+      raw_size_cache_ = storage->raw_size_cache();
     } else if (cf_options_.enable_blob_raw_size_properties) {
       // WAL references durable blob files even before the manifest opens.
       recovery_file_cache_.reset(
@@ -103,7 +103,7 @@ class TitanTableBuilder : public TableBuilder {
   void AddWithRawSize(const Slice& key, const Slice& value, uint64_t raw_size);
   void DeleteUnfinishedBlobs();
 
-  std::shared_ptr<BlobRawSizeState> raw_sizes_;
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   Status status_;
   uint32_t cf_id_;
   TitanDBOptions db_options_;

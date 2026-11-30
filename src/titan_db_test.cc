@@ -2391,7 +2391,7 @@ TEST_F(RawSizePropertiesTest, GCCacheHitEvictionAndWALRecovery) {
   ASSERT_EQ(0, BackfillReadFailures());
   Seed();                // Supply multiple eligible files for the next GC.
   GC();
-  GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
+  GetBlobStorage().lock()->raw_size_cache()->cache->SetCapacity(0);
   Flush();
   ASSERT_GT(reads_, 0);
   ASSERT_EQ(reads_, BackfillReads());
@@ -2756,7 +2756,7 @@ TEST_F(RawSizePropertiesTest, UnknownLiveEntryIsRetried) {
     SCOPED_TRACE(error.ToString());
     Seed();
     GC();
-    GetBlobStorage().lock()->raw_sizes()->cache->SetCapacity(0);
+    GetBlobStorage().lock()->raw_size_cache()->cache->SetCapacity(0);
     const auto known_sizes = Sizes().size();
     const auto reads_before = BackfillReads();
     const auto failures_before = BackfillReadFailures();

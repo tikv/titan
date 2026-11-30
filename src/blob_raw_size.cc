@@ -8,12 +8,12 @@ namespace titandb {
 
 const char kBlobRawSizeMapProperty[] = "TitanDB.blob_raw_size_map.v1";
 
-void BlobRawSizeState::Put(const Slice& index, uint64_t size) {
+void BlobRawSizeCache::Put(const Slice& index, uint64_t size) {
   static const Cache::CacheItemHelper helper(CacheEntryRole::kMisc,
                                              &DeleteCacheValue<uint64_t>);
   cache->Insert(index, new uint64_t(size), &helper, sizeof(uint64_t));
 }
-bool BlobRawSizeState::Get(const Slice& index, uint64_t* size) {
+bool BlobRawSizeCache::Get(const Slice& index, uint64_t* size) {
   auto* handle = cache->Lookup(index);
   if (!handle) return false;
   *size = *static_cast<uint64_t*>(cache->Value(handle));

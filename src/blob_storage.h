@@ -36,7 +36,7 @@ class BlobStorage {
         stats_(stats),
         initialized_(initialized) {
     if (_cf_options.enable_blob_raw_size_properties) {
-      raw_sizes_ = std::make_shared<BlobRawSizeState>();
+      raw_size_cache_ = std::make_shared<BlobRawSizeCache>();
     }
   }
 
@@ -59,7 +59,9 @@ class BlobStorage {
     return gc_score_;
   }
 
-  std::shared_ptr<BlobRawSizeState> raw_sizes() const { return raw_sizes_; }
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache() const {
+    return raw_size_cache_;
+  }
 
   Cache* blob_cache() { return blob_cache_.get(); }
 
@@ -185,7 +187,7 @@ class BlobStorage {
   bool RemoveFile(uint64_t file_number);
 
   TitanDBOptions db_options_;
-  std::shared_ptr<BlobRawSizeState> raw_sizes_;
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   TitanCFOptions cf_options_;
   MutableTitanCFOptions mutable_cf_options_;
   const uint32_t cf_id_;

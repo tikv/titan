@@ -151,7 +151,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   // the length, read the blob value to backfill it.
   if (raw_size != kUnknownBlobRawSize) return raw_size;
   uint64_t size;
-  if (raw_sizes_ && raw_sizes_->Get(value, &size)) return size;
+  if (raw_size_cache_ && raw_size_cache_->Get(value, &size)) return size;
   BlobIndex index;
   Slice copy = value;
   status_ = index.DecodeFrom(&copy);
