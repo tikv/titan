@@ -30,9 +30,9 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
     const TableBuilderOptions &options, WritableFileWriter *file) const {
   std::unique_ptr<TableBuilder> base_builder(
       base_factory_->NewTableBuilder(options, file));
-  // WAL replay may flush before Titan's manifest opens. A normal Titan builder
-  // could write through an uninitialized manifest, so recovery must preserve
-  // the existing values/indices and restrict raw-size backfill to blob reads.
+  // WAL replay may flush before Titan's manifest opens. Keep values/indices
+  // unchanged and forward unknown blob lengths to collectors. Compaction can
+  // backfill them after recovery.
   if (!blob_file_set_->IsOpened()) {
     if (!cf_options_.enable_blob_raw_size_properties)
       return base_builder.release();

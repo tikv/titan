@@ -8,15 +8,13 @@ namespace titandb {
 
 // This SST property stores sorted, unique fixed64 triples
 // (blob file number, offset, raw value length); unknown lengths are omitted.
-// Compaction reads this map, while Region-size queries use the separate range
-// index that TiKV rebuilds from the same per-record lengths.
 extern const char kBlobRawSizeMapProperty[];
 
 // GC has the original value but writes only a BlobIndex to the
 // WAL/memtable. Pass its length to flush through this bounded per-CF cache.
 // Keys are encoded BlobIndices with immutable physical addresses, so entries
-// need no memtable/snapshot lifetime tracking. On eviction or restart, flush
-// tries to read the durable blob; this cache owns only size hints.
+// need no memtable/snapshot lifetime tracking. Cache misses are backfilled
+// during normal flush or compaction; early recovery flush leaves them unknown.
 class BlobRawSizeCache {
  public:
   BlobRawSizeCache() : cache(NewLRUCache(8 << 20)) {}

@@ -2409,63 +2409,47 @@ TEST_F(RawSizePropertiesTest, GCCacheHitEvictionAndWALRecovery) {
   CheckSingleOutput();
 }
 
-TEST_F(RawSizePropertiesTest, RecoveryFlushReadsDurableBlobs) {
+TEST_F(RawSizePropertiesTest, RecoveryFlushKeepsUnknownSizes) {
   Open();
   Seed();
   GC();
+  TablePropertiesCollection before;
+  ASSERT_OK(db_->GetPropertiesOfAllTables(&before));
+  const auto known_sizes = Sizes();
+  const auto reads_before = BackfillReads();
+  const auto failures_before = BackfillReadFailures();
+  reads_ = 0;
   options_.avoid_flush_during_recovery = false;
-  Reopen();  // Base DB flushes before Titan's blob manifest opens.
+  Reopen();  // GC indices flush before Titan's blob manifest opens.
+  ASSERT_EQ(0, reads_);
+  ASSERT_EQ(reads_before, BackfillReads());
+  ASSERT_EQ(failures_before, BackfillReadFailures());
   VerifyLive();
-  auto sizes = Sizes();
-  ASSERT_EQ(sizes.end(),
-            std::find(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
+
+  TablePropertiesCollection after;
+  ASSERT_OK(db_->GetPropertiesOfAllTables(&after));
+  ASSERT_GT(after.size(), before.size());
+  for (const auto& table : after) {
+    if (before.count(table.first)) continue;
+    const auto& props = table.second->user_collected_properties;
+    ASSERT_GT(table.second->num_entries, 0);
+    ASSERT_EQ(0, props.count(kBlobRawSizeMapProperty));
+  }
+  ASSERT_EQ(known_sizes, Sizes());
+  Reopen();  // Omitted lengths remain retryable across another restart.
+  ASSERT_EQ(0, reads_);
+  VerifyLive();
   CompactAll();
   CheckSingleOutput();
   ASSERT_GT(reads_, 0);
-}
+  ASSERT_EQ(reads_, BackfillReads() - reads_before);
+  ASSERT_EQ(failures_before, BackfillReadFailures());
 
-TEST_F(RawSizePropertiesTest, RecoveryFlushReadErrorsKeepUnknownSizes) {
-  Open();
-  for (const auto& error :
-       {Status::IOError("injected recovery backfill error"),
-        Status::Corruption("injected recovery backfill error")}) {
-    SCOPED_TRACE(error.ToString());
-    for (bool fail_first : {true, false}) {
-      SCOPED_TRACE(fail_first);
-      Seed();
-      GC();
-      const auto known_sizes = Sizes().size();
-      const auto reads_before = BackfillReads();
-      const auto failures_before = BackfillReadFailures();
-      options_.avoid_flush_during_recovery = false;
-      Close();
-      reads_ = 0;
-      SyncPoint::GetInstance()->SetCallBack(
-          "TitanTableBuilder::ResolveRawSize:Result", [&](void* arg) {
-            if (fail_first || reads_ > 1) *static_cast<Status*>(arg) = error;
-          });
-      auto status = TitanDB::Open(options_, dbname_, &db_);
-      SyncPoint::GetInstance()->ClearCallBack(
-          "TitanTableBuilder::ResolveRawSize:Result");
-      ASSERT_OK(status);
-      db_impl_ = reinterpret_cast<TitanDBImpl*>(db_);
-      WaitGCInitialization();
-      ASSERT_GT(reads_, 0);
-      ASSERT_NO_FATAL_FAILURE(VerifyLive());
-      auto sizes = Sizes();
-      ASSERT_EQ(reads_, BackfillReads() - reads_before);
-      ASSERT_EQ(reads_ - (fail_first ? 0 : 1),
-                BackfillReadFailures() - failures_before);
-      ASSERT_EQ(known_sizes + (fail_first ? 0 : 1), sizes.size());
-      ASSERT_EQ(0, std::count(sizes.begin(), sizes.end(), kUnknownBlobRawSize));
-      Reopen();  // Missing size hints must remain retryable across restart.
-      ASSERT_NO_FATAL_FAILURE(VerifyLive());
-      reads_ = 0;
-      CompactAll();
-      CheckSingleOutput();
-      ASSERT_GT(reads_, 0);
-    }
-  }
+  reads_ = 0;
+  Reopen();
+  CompactFiles();
+  CheckSingleOutput();
+  ASSERT_EQ(0, reads_);  // Reuse the lengths persisted by the previous rewrite.
 }
 
 TEST_F(RawSizePropertiesTest, DropDuringBackfillKeepsStorageAlive) {

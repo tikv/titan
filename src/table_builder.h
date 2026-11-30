@@ -34,13 +34,7 @@ class TitanTableBuilder : public TableBuilder {
       status_ = Status::ColumnFamilyDropped();
       return;
     }
-    if (storage && storage->raw_size_cache()) {
-      raw_size_cache_ = storage->raw_size_cache();
-    } else if (cf_options_.enable_blob_raw_size_properties) {
-      // WAL references durable blob files even before the manifest opens.
-      recovery_file_cache_.reset(
-          new BlobFileCache(db_options_, cf_options_, NewLRUCache(0), stats_));
-    }
+    if (storage) raw_size_cache_ = storage->raw_size_cache();
   }
 
   void Add(const Slice& key, const Slice& value) override;
@@ -117,8 +111,6 @@ class TitanTableBuilder : public TableBuilder {
   std::vector<
       std::pair<std::shared_ptr<BlobFileMeta>, std::unique_ptr<BlobFileHandle>>>
       finished_blobs_;
-  // Must outlive prefetchers, whose cleanup releases handles in this cache.
-  std::unique_ptr<BlobFileCache> recovery_file_cache_;
   bool raw_size_read_error_logged_ = false;
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;

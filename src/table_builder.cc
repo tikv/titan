@@ -152,6 +152,9 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   if (raw_size != kUnknownBlobRawSize) return raw_size;
   uint64_t size;
   if (raw_size_cache_ && raw_size_cache_->Get(value, &size)) return size;
+  // WAL recovery can flush before Titan opens its blob metadata. Leave these
+  // lengths unknown until a later compaction rewrites the SST.
+  if (!blob_storage_) return kUnknownBlobRawSize;
   BlobIndex index;
   Slice copy = value;
   status_ = index.DecodeFrom(&copy);
@@ -171,7 +174,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   }
   RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_READ_FAILURES);
   // Size reads are auxiliary: preserve the index so statistics collection
-  // cannot block flush, compaction or WAL recovery. Missing files are expected
+  // cannot block flush or compaction. Missing files are expected
   // for stale indices after GC; other read errors are logged. TiKV uses the
   // encoded blob length for this output, and a later rewrite can retry.
   if (!s.IsNotFound() && !s.IsPathNotFound() && !raw_size_read_error_logged_) {
@@ -477,13 +480,8 @@ Status TitanTableBuilder::GetBlobRecord(const BlobIndex& index,
   auto it = input_file_prefetchers_.find(index.file_number);
   if (it == input_file_prefetchers_.end()) {
     std::unique_ptr<BlobFilePrefetcher> prefetcher;
-    auto storage = blob_storage_;
-    if (storage) {
-      s = storage->NewPrefetcher(index.file_number, &prefetcher);
-    } else {
-      assert(recovery_file_cache_);
-      s = recovery_file_cache_->NewPrefetcher(index.file_number, &prefetcher);
-    }
+    if (!blob_storage_) return Status::ColumnFamilyDropped();
+    s = blob_storage_->NewPrefetcher(index.file_number, &prefetcher);
     if (s.ok()) {
       it = input_file_prefetchers_
                .emplace(index.file_number, std::move(prefetcher))
