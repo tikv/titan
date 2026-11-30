@@ -164,7 +164,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   TEST_SYNC_POINT("TitanTableBuilder::ResolveRawSize:ReadBlob");
   uint64_t prev_read = 0, prev_written = 0;
   SavePrevIOBytes(&prev_read, &prev_written);
-  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_READS);
+  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_BACKFILL_READS);
   auto s = GetBlobRecord(index, &record, &buffer);
   UpdateIOBytes(prev_read, prev_written, &io_bytes_read_, &io_bytes_written_);
   TEST_SYNC_POINT_CALLBACK("TitanTableBuilder::ResolveRawSize:Result", &s);
@@ -172,7 +172,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
     bytes_read_ += record.size();
     return record.value.size();
   }
-  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_READ_FAILURES);
+  RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_BACKFILL_READ_FAILURES);
   // Size reads are auxiliary: preserve the index so statistics collection
   // cannot block flush or compaction. Missing files are expected
   // for stale indices after GC; other read errors are logged. TiKV uses the

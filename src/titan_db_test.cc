@@ -2268,10 +2268,11 @@ class RawSizePropertiesTest : public TitanDBTest {
     ASSERT_OK(db_impl_->TEST_StartGC(db_->DefaultColumnFamily()->GetID()));
   }
   uint64_t BackfillReads() {
-    return options_.statistics->getTickerCount(TITAN_BLOB_RAW_SIZE_READS);
+    return options_.statistics->getTickerCount(TITAN_BLOB_RAW_SIZE_BACKFILL_READS);
   }
   uint64_t BackfillReadFailures() {
-    return options_.statistics->getTickerCount(TITAN_BLOB_RAW_SIZE_READ_FAILURES);
+    return options_.statistics->getTickerCount(
+        TITAN_BLOB_RAW_SIZE_BACKFILL_READ_FAILURES);
   }
   void VerifyLive() {
     for (int i = 0; i < 96; ++i) {
