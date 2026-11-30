@@ -36,9 +36,6 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
   if (!blob_file_set_->IsOpened()) {
     if (!cf_options_.enable_blob_raw_size_properties)
       return base_builder.release();
-    // Recovery flush can run before blob metadata opens. Keep values and
-    // indices unchanged; the builder can read durable blobs without a manifest
-    // lookup.
     auto recovery_options = cf_options_;
     recovery_options.blob_run_mode = TitanBlobRunMode::kReadOnly;
     return new TitanTableBuilder(options.column_family_id, db_options_,

@@ -147,9 +147,8 @@ void TitanTableBuilder::AddBase(const Slice& key,
 
 uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
                                            uint64_t raw_size) {
-  // Reuse input-SST metadata first, then GC's disposable size cache. Legacy
-  // SSTs and GC indices after cache loss need a blob read to obtain the value
-  // length, avoiding an estimate of old blobs with a recent global factor.
+  // Reuse input-SST metadata first, then GC's size cache. If neither has
+  // the length, read the blob value to backfill it.
   if (raw_size != kUnknownBlobRawSize) return raw_size;
   uint64_t size;
   if (raw_sizes_ && raw_sizes_->Get(value, &size)) return size;
@@ -188,9 +187,8 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
 void TitanTableBuilder::AddWithRawSize(const Slice& key, const Slice& value,
                                        uint64_t raw_size) {
   if (cf_options_.enable_blob_raw_size_properties) {
-    // The same callback feeds Titan's persistent size map and TiKV's range
-    // index. Forward unknown explicitly too: Rust must receive Some(MAX),
-    // which uses encoded length, rather than None, which selects old estimates.
+    // Feed both Titan's size property and TiKV's range index. Forward unknown
+    // as Some(MAX) so the range collector uses the encoded blob length.
     base_builder_->AddWithTitanBlobRawSize(key, value, raw_size);
   } else {
     base_builder_->Add(key, value);

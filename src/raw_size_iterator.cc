@@ -14,9 +14,8 @@ BlobAddress Address(const char* entry) {
   return {DecodeFixed64(entry), DecodeFixed64(entry + sizeof(uint64_t))};
 }
 
-// Attach a size hint to the current input record. Address lookup remains valid
-// across subcompaction seeks, filter skips and multiple versions of one key;
-// it requires no position counter tied to how the SST is traversed.
+// Look up the current BlobIndex by address. The lookup remains valid across
+// subcompaction seeks, filter skips and multiple versions of one key.
 class RawSizeIterator final : public InternalIterator {
  public:
   RawSizeIterator(InternalIterator* input,
