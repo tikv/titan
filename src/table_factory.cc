@@ -7,6 +7,49 @@
 namespace rocksdb {
 namespace titandb {
 
+namespace {
+// WAL recovery uses the plain SST builder before Titan opens its manifest.
+// Supply an unknown size to collectors and delegate the SST lifecycle intact.
+class RecoveryTableBuilder final : public TableBuilder {
+ public:
+  explicit RecoveryTableBuilder(std::unique_ptr<TableBuilder> base)
+      : base_(std::move(base)) {}
+
+  void Add(const Slice &key, const Slice &value) override {
+    base_->AddWithTitanBlobRawSize(key, value, kUnknownBlobRawSize);
+  }
+
+  Status status() const override { return base_->status(); }
+  IOStatus io_status() const override { return base_->io_status(); }
+  Status Finish() override { return base_->Finish(); }
+  void Abandon() override { base_->Abandon(); }
+  uint64_t NumEntries() const override { return base_->NumEntries(); }
+  bool IsEmpty() const override { return base_->IsEmpty(); }
+  uint64_t FileSize() const override { return base_->FileSize(); }
+  uint64_t EstimatedFileSize() const override {
+    return base_->EstimatedFileSize();
+  }
+  uint64_t GetTailSize() const override { return base_->GetTailSize(); }
+  bool NeedCompact() const override { return base_->NeedCompact(); }
+  TableProperties GetTableProperties() const override {
+    return base_->GetTableProperties();
+  }
+  std::string GetFileChecksum() const override {
+    return base_->GetFileChecksum();
+  }
+  const char *GetFileChecksumFuncName() const override {
+    return base_->GetFileChecksumFuncName();
+  }
+  void SetSeqnoTimeTableProperties(const std::string &mapping,
+                                   uint64_t oldest_ancestor_time) override {
+    base_->SetSeqnoTimeTableProperties(mapping, oldest_ancestor_time);
+  }
+
+ private:
+  std::unique_ptr<TableBuilder> base_;
+};
+}  // namespace
+
 Status TitanTableFactory::NewTableReader(
     const ReadOptions &ro, const TableReaderOptions &options,
     std::unique_ptr<RandomAccessFileReader> &&file, uint64_t file_size,
@@ -30,18 +73,10 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
     const TableBuilderOptions &options, WritableFileWriter *file) const {
   std::unique_ptr<TableBuilder> base_builder(
       base_factory_->NewTableBuilder(options, file));
-  // WAL replay may flush before Titan's manifest opens. Keep values/indices
-  // unchanged and forward unknown blob lengths to collectors. Compaction can
-  // backfill them after recovery.
   if (!blob_file_set_->IsOpened()) {
-    if (!cf_options_.enable_blob_raw_size_properties)
-      return base_builder.release();
-    auto recovery_options = cf_options_;
-    recovery_options.blob_run_mode = TitanBlobRunMode::kReadOnly;
-    return new TitanTableBuilder(options.column_family_id, db_options_,
-                                 recovery_options, std::move(base_builder),
-                                 blob_manager_, {}, stats_, 0,
-                                 options.level_at_creation);
+    if (cf_options_.enable_blob_raw_size_properties)
+      return new RecoveryTableBuilder(std::move(base_builder));
+    return base_builder.release();
   }
   TitanCFOptions cf_options = cf_options_;
   cf_options.UpdateMutableOptions(mutable_cf_options_);

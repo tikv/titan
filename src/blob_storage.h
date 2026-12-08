@@ -59,7 +59,7 @@ class BlobStorage {
     return gc_score_;
   }
 
-  std::shared_ptr<BlobRawSizeCache> raw_size_cache() const {
+  const std::shared_ptr<BlobRawSizeCache>& raw_size_cache() const {
     return raw_size_cache_;
   }
 

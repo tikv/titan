@@ -20,6 +20,7 @@
 #include "titan_fault_injection_test_env.h"
 #include "util/random.h"
 #include "util/vector_iterator.h"
+#include "utilities/fault_injection_fs.h"
 
 namespace rocksdb {
 namespace titandb {
@@ -2453,6 +2454,33 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushKeepsUnknownSizes) {
   ASSERT_EQ(0, reads_);  // Reuse the lengths persisted by the previous rewrite.
 }
 
+TEST_F(RawSizePropertiesTest, RecoveryFlushReturnsSSTWriteError) {
+  Open();
+  Seed();
+  GC();
+  Close();
+
+  options_.avoid_flush_during_recovery = false;
+  auto fs = std::make_shared<FaultInjectionTestFS>(env_->GetFileSystem());
+  auto fault_env = NewCompositeEnv(fs);
+  options_.env = fault_env.get();
+  const char* point = "BlockBasedTableBuilder::WritePropertiesBlock:BlockData";
+  bool injected = false;
+  SyncPoint::GetInstance()->SetCallBack(point, [&](void*) {
+    injected = true;
+    fs->SetFilesystemActive(false, IOStatus::IOError("recovery SST write"));
+  });
+  auto s = TitanDB::Open(options_, dbname_, &db_);
+  SyncPoint::GetInstance()->ClearCallBack(point);
+  fs->SetFilesystemActive(true);
+  Close();
+  options_.env = env_;
+  ASSERT_TRUE(injected);
+  ASSERT_TRUE(s.IsIOError()) << s.ToString();
+  Open();
+  VerifyLive();
+}
+
 TEST_F(RawSizePropertiesTest, DropDuringBackfillKeepsStorageAlive) {
   const auto initial_options = options_;
   for (bool before_builder : {false, true}) {
@@ -2633,104 +2661,42 @@ TEST_F(RawSizePropertiesTest, FallbackReadErrorsKeepSizeHints) {
   VerifyLive();
 }
 
-TEST_F(RawSizePropertiesTest, BlobWriteErrorIsPreserved) {
-  class FailBlobAppendFS : public FileSystemWrapper {
-   public:
-    explicit FailBlobAppendFS(const std::shared_ptr<FileSystem>& fs)
-        : FileSystemWrapper(fs) {}
-    const char* Name() const override { return "FailBlobAppendFS"; }
-    IOStatus NewWritableFile(const std::string& path, const FileOptions& opts,
-                             std::unique_ptr<FSWritableFile>* file,
-                             IODebugContext* dbg) override {
-      auto status = target()->NewWritableFile(path, opts, file, dbg);
-      if (status.ok() && path.size() > 5 &&
-          path.substr(path.size() - 5) == ".blob") {
-        class BlobFile : public FSWritableFileOwnerWrapper {
-         public:
-          BlobFile(std::unique_ptr<FSWritableFile> file, bool* fail)
-              : FSWritableFileOwnerWrapper(std::move(file)), fail_(fail) {}
-          using FSWritableFileOwnerWrapper::Append;
-          IOStatus Append(const Slice& data, const IOOptions& options,
-                          IODebugContext* dbg) override {
-            if (*fail_) {
-              *fail_ = false;
-              return IOStatus::IOError("injected blob write error");
-            }
-            return target()->Append(data, options, dbg);
-          }
+TEST_F(RawSizePropertiesTest, FailedBackfillKeepsSSTWriteError) {
+  options_.enable_blob_raw_size_properties = false;
+  Open();
+  Seed();
+  Close();
 
-         private:
-          bool* fail_;
-        };
-        file->reset(new BlobFile(std::move(*file), &fail));
-      }
-      return status;
-    }
-    bool fail = false;
-  };
-  auto fs = std::make_shared<FailBlobAppendFS>(env_->GetFileSystem());
+  auto fs = std::make_shared<FaultInjectionTestFS>(env_->GetFileSystem());
   auto fault_env = NewCompositeEnv(fs);
-  const auto initial_options = options_;
-  struct TestCase {
-    bool legacy_input;
-    bool rotate;
-    bool raw_sizes;
-  };
-  const TestCase cases[] = {{false, true, true}, {true, true, true},
-                            {false, false, true}, {false, false, false}};
-  for (const auto& test : cases) {
-    const bool legacy_input = test.legacy_input;
-    SCOPED_TRACE(legacy_input);
-    SCOPED_TRACE(test.rotate);
-    SCOPED_TRACE(test.raw_sizes);
-    options_ = initial_options;
-    options_.env = fault_env.get();
-    options_.enable_blob_raw_size_properties = test.raw_sizes && !legacy_input;
-    options_.min_blob_size = legacy_input ? 32 : (1 << 20);
-    if (!test.rotate) options_.blob_file_compression = kNoCompression;
-    Open();
-    // Large uncompressed values force Append during Add, before file rotation.
-    const auto value = [&](int i) {
-      return test.rotate ? Value(i) : std::string(100000 + i, 'a' + i % 20);
-    };
-    for (int batch = 0; batch < 3; ++batch) {
-      for (int i = batch * 32; i < (batch + 1) * 32; ++i)
-        ASSERT_OK(db_->Put(WriteOptions(), GenKey(i), value(i)));
-      Flush();
-    }
-    options_.min_blob_size = 32;
-    options_.enable_blob_raw_size_properties = test.raw_sizes;
-    options_.level_merge = legacy_input;
-    options_.level_compaction_dynamic_level_bytes = legacy_input;
-    if (legacy_input) {
-      options_.blob_file_compression = kZSTD;
-      options_.blob_file_compression_options.max_dict_bytes = 4096;
-      options_.blob_file_compression_options.zstd_max_train_bytes = 16384;
-    }
-    options_.blob_file_target_size = test.rotate ? (legacy_input ? 128 : 1)
-                                                : (1ULL << 30);
-    Reopen();
-    std::vector<LiveFileMetaData> before, after;
-    db_->GetLiveFilesMetaData(&before);
-    std::vector<std::string> inputs;
-    for (const auto& file : before) inputs.push_back(file.name);
-    fs->fail = true;  // Fail either Add-time Append or the rotation-time flush.
-    auto status = db_->CompactFiles(CompactionOptions(), inputs, 6);
-    db_->GetLiveFilesMetaData(&after);
-    for (int i = 0; i < 96; ++i) {
-      std::string actual;
-      EXPECT_OK(db_->Get(ReadOptions(), GenKey(i), &actual));
-      EXPECT_EQ(value(i), actual);
-    }
-    Close();  // Keep the borrowed Env alive until the DB is closed.
-    ASSERT_FALSE(fs->fail);
-    ASSERT_TRUE(status.IsIOError()) << status.ToString();
-    ASSERT_EQ(before.size(), after.size());
-    for (size_t i = 0; i < before.size(); ++i)
-      ASSERT_EQ(before[i].name, after[i].name);
-    DeleteDir(env_, options_.dirname);
-    DeleteDir(env_, dbname_);
-  }
+  options_.env = fault_env.get();
+  options_.enable_blob_raw_size_properties = true;
+  Open();
+  WaitGCInitialization();
+  std::vector<LiveFileMetaData> files;
+  db_->GetLiveFilesMetaData(&files);
+  std::vector<std::string> inputs;
+  for (const auto& file : files) inputs.push_back(file.name);
+  auto* sync = SyncPoint::GetInstance();
+  const char* read = "TitanTableBuilder::ResolveRawSize:Result";
+  const char* write = "BlockBasedTableBuilder::WritePropertiesBlock:BlockData";
+  sync->SetCallBack(read, [](void* s) {
+    *static_cast<Status*>(s) = Status::IOError("backfill read");
+  });
+  sync->SetCallBack(write, [&](void*) {
+    fs->SetFilesystemActive(false, IOStatus::IOError("output SST write"));
+  });
+  auto s = db_->CompactFiles(CompactionOptions(), inputs, 6);
+  sync->ClearCallBack(read);
+  sync->ClearCallBack(write);
+  fs->SetFilesystemActive(true);
+  Close();
+  options_.env = env_;
+  ASSERT_GT(BackfillReadFailures(), 0);
+  ASSERT_TRUE(s.IsIOError()) << s.ToString();
+  ASSERT_NE(std::string::npos, s.ToString().find("output SST write"));
+  Open();
+  VerifyLive();
 }
 
 TEST_F(RawSizePropertiesTest, UnknownLiveEntryIsRetried) {

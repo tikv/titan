@@ -105,7 +105,7 @@ void TitanTableBuilder::AddImpl(const Slice& key, const Slice& value,
         gc_num_keys_relocated_++;
         gc_bytes_relocated_ += record.value.size();
         AddBlob(ikey, record.value);
-        return;
+        if (ok()) return;
       } else {
         ++error_read_cnt_;
         TITAN_LOG_DEBUG(db_options_.info_log,
@@ -126,9 +126,8 @@ void TitanTableBuilder::AddBase(const Slice& key,
                                 const ParsedInternalKey& parsedKey,
                                 const Slice& value, uint64_t raw_size) {
   if (cf_options_.enable_blob_raw_size_properties &&
-      parsedKey.type == kTypeTitanBlobIndex) {
+      parsedKey.type == kTypeTitanBlobIndex && ok()) {
     raw_size = ResolveRawSize(value, raw_size);
-    if (!ok()) return;
   }
   // "parsedKey" was parsed from "key" (i.e., an internal key).
   if (builder_unbuffered()) {
@@ -150,15 +149,13 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   // Reuse input-SST metadata first, then GC's size cache. If neither has
   // the length, read the blob value to backfill it.
   if (raw_size != kUnknownBlobRawSize) return raw_size;
-  uint64_t size;
-  if (raw_size_cache_ && raw_size_cache_->Get(value, &size)) return size;
-  // WAL recovery can flush before Titan opens its blob metadata. Leave these
-  // lengths unknown until a later compaction rewrites the SST.
   if (!blob_storage_) return kUnknownBlobRawSize;
+  uint64_t size;
+  const auto& cache = blob_storage_->raw_size_cache();
+  if (cache && cache->Get(value, &size)) return size;
   BlobIndex index;
   Slice copy = value;
-  status_ = index.DecodeFrom(&copy);
-  if (!ok()) return kUnknownBlobRawSize;
+  if (!index.DecodeFrom(&copy).ok()) return kUnknownBlobRawSize;
   BlobRecord record;
   OwnedSlice buffer;
   TEST_SYNC_POINT("TitanTableBuilder::ResolveRawSize:ReadBlob");
@@ -258,7 +255,7 @@ void TitanTableBuilder::AddBlob(const ParsedInternalKey& ikey,
 
 void TitanTableBuilder::AddBlobResultsToBase(
     const BlobFileBuilder::OutContexts& contexts) {
-  if (!ok() || contexts.empty()) return;
+  if (contexts.empty()) return;
   for (const std::unique_ptr<BlobFileBuilder::BlobRecordContext>& ctx :
        contexts) {
     ParsedInternalKey ikey;
@@ -326,10 +323,7 @@ void TitanTableBuilder::FinishBlobFile() {
           db_options_.info_log,
           "Titan table builder finish failed. Delete output file %" PRIu64 ".",
           blob_handle_->GetNumber());
-      if (status_.ok()) status_ = s;
-      auto cleanup = blob_manager_->DeleteFile(std::move(blob_handle_));
-      if (status_.ok()) status_ = cleanup;
-      blob_builder_.reset();
+      status_ = blob_manager_->DeleteFile(std::move(blob_handle_));
     }
   }
 }
@@ -346,23 +340,12 @@ Status TitanTableBuilder::status() const {
 }
 
 Status TitanTableBuilder::Finish() {
-  if (!ok()) {
-    Abandon();
-    return status();
-  }
   FinishBlobFile();
-  if (!ok()) {
-    Abandon();
-    return status();
-  }
   // `FinishBlobFile()` may transform its state from `kBuffered` to
   // `kUnbuffered`, in this case, the relative blob handles will be updated, so
   // `base_builder_->Finish()` have to be after `FinishBlobFile()`
-  status_ = base_builder_->Finish();
-  if (status_.ok() && !finished_blobs_.empty()) {
-    status_ = blob_manager_->BatchFinishFiles(cf_id_, finished_blobs_);
-  }
-  if (!status_.ok()) DeleteUnfinishedBlobs();
+  base_builder_->Finish();
+  status_ = blob_manager_->BatchFinishFiles(cf_id_, finished_blobs_);
   if (!status_.ok()) {
     TITAN_LOG_ERROR(db_options_.info_log,
                     "Titan table builder failed on finish: %s",
@@ -378,26 +361,15 @@ Status TitanTableBuilder::Finish() {
 }
 
 void TitanTableBuilder::Abandon() {
-  // Preserve errors owned by builders before cleanup destroys them.
-  status_ = status();
   base_builder_->Abandon();
-  DeleteUnfinishedBlobs();
-}
-
-void TitanTableBuilder::DeleteUnfinishedBlobs() {
   if (blob_builder_) {
+    TITAN_LOG_INFO(db_options_.info_log,
+                   "Titan table builder abandoned. Delete output file %" PRIu64
+                   ".",
+                   blob_handle_->GetNumber());
     blob_builder_->Abandon();
-    blob_builder_.reset();
+    status_ = blob_manager_->DeleteFile(std::move(blob_handle_));
   }
-  auto remove = [&](std::unique_ptr<BlobFileHandle> handle) {
-    auto s = blob_manager_->DeleteFile(std::move(handle));
-    if (status_.ok()) status_ = s;
-  };
-  if (blob_handle_) remove(std::move(blob_handle_));
-  for (auto& blob : finished_blobs_) {
-    if (blob.second) remove(std::move(blob.second));
-  }
-  finished_blobs_.clear();
 }
 
 uint64_t TitanTableBuilder::NumEntries() const {

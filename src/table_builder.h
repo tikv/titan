@@ -18,23 +18,21 @@ class TitanTableBuilder : public TableBuilder {
                     const TitanCFOptions& cf_options,
                     std::unique_ptr<TableBuilder> base_builder,
                     std::shared_ptr<BlobFileManager> blob_manager,
-                    std::weak_ptr<BlobStorage> blob_storage, TitanStats* stats,
-                    int merge_level, int target_level)
+                    std::shared_ptr<BlobStorage> blob_storage,
+                    TitanStats* stats, int merge_level, int target_level)
       : cf_id_(cf_id),
         db_options_(db_options),
         cf_options_(cf_options),
         base_builder_(std::move(base_builder)),
         blob_manager_(blob_manager),
-        blob_storage_(blob_storage.lock()),
+        blob_storage_(std::move(blob_storage)),
         stats_(stats),
         target_level_(target_level),
         merge_level_(merge_level) {
-    auto storage = blob_storage_;
-    if (!storage && cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
+    if (!blob_storage_ &&
+        cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
       status_ = Status::ColumnFamilyDropped();
-      return;
     }
-    if (storage) raw_size_cache_ = storage->raw_size_cache();
   }
 
   void Add(const Slice& key, const Slice& value) override;
@@ -95,9 +93,7 @@ class TitanTableBuilder : public TableBuilder {
 
   uint64_t ResolveRawSize(const Slice& value, uint64_t raw_size);
   void AddWithRawSize(const Slice& key, const Slice& value, uint64_t raw_size);
-  void DeleteUnfinishedBlobs();
 
-  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   Status status_;
   uint32_t cf_id_;
   TitanDBOptions db_options_;

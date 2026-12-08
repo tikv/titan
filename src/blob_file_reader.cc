@@ -221,7 +221,7 @@ Status InitUncompressionDict(
   }
 
   if (!dict_is_found) {
-    return Status::Corruption("missing uncompression dict");
+    return Status::NotFound("uncompression dict");
   }
 
   Slice dict_slice;

@@ -212,7 +212,7 @@ TEST_F(BlobFileTest, BlobFileReader) {
   TestBlobFileReader(options);
 }
 
-TEST_F(BlobFileTest, MissingDictionaryIsCorruptionAndClosesFile) {
+TEST_F(BlobFileTest, MissingDictionaryClosesFile) {
   std::string data;
   BlobFileHeader header;
   header.flags = BlobFileHeader::kHasUncompressionDictionary;
@@ -241,7 +241,7 @@ TEST_F(BlobFileTest, MissingDictionaryIsCorruptionAndClosesFile) {
   std::unique_ptr<BlobFileReader> reader;
   auto status = BlobFileReader::Open(TitanCFOptions(), std::move(input),
                                      data.size(), &reader, nullptr);
-  EXPECT_TRUE(status.IsCorruption()) << status.ToString();
+  EXPECT_TRUE(status.IsNotFound()) << status.ToString();
   EXPECT_EQ(nullptr, reader);
   EXPECT_TRUE(closed);
 }
