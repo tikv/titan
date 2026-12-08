@@ -97,8 +97,7 @@ Status BlobFileReader::Open(const TitanCFOptions& options,
     return s;
   }
 
-  std::unique_ptr<BlobFileReader> reader(
-      new BlobFileReader(options, std::move(file), stats));
+  auto reader = new BlobFileReader(options, std::move(file), stats);
   reader->footer_ = footer;
   if (header.flags & BlobFileHeader::kHasUncompressionDictionary) {
     s = InitUncompressionDict(footer, reader->file_.get(),
@@ -108,7 +107,7 @@ Status BlobFileReader::Open(const TitanCFOptions& options,
       return s;
     }
   }
-  *result = std::move(reader);
+  result->reset(reader);
   return Status::OK();
 }
 
