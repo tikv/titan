@@ -8,7 +8,6 @@
 namespace rocksdb {
 namespace titandb {
 namespace {
-constexpr size_t kEntrySize = 3 * sizeof(uint64_t);
 using BlobAddress = std::pair<uint64_t, uint64_t>;
 BlobAddress Address(const char* entry) {
   return {DecodeFixed64(entry), DecodeFixed64(entry + sizeof(uint64_t))};
@@ -18,10 +17,8 @@ BlobAddress Address(const char* entry) {
 // subcompaction seeks, filter skips and multiple versions of one key.
 class RawSizeIterator final : public InternalIterator {
  public:
-  RawSizeIterator(InternalIterator* input,
-                  std::shared_ptr<const TableProperties> properties,
-                  Slice sizes)
-      : input_(input), properties_(std::move(properties)), sizes_(sizes) {}
+  RawSizeIterator(InternalIterator* input, BlobRawSizeEntries entries)
+      : input_(input), raw_size_entries_(std::move(entries)) {}
   bool Valid() const override { return input_->Valid(); }
   Slice key() const override { return input_->key(); }
   Slice value() const override { return input_->value(); }
@@ -48,26 +45,25 @@ class RawSizeIterator final : public InternalIterator {
     Slice value = input_->value();
     if (!index.DecodeFrom(&value).ok()) return kUnknownBlobRawSize;
     BlobAddress address{index.file_number, index.blob_handle.offset};
-    size_t lo = 0, hi = sizes_.size() / kEntrySize;
+    const auto& entries = *raw_size_entries_.bytes;
+    const size_t stride = raw_size_entries_.entry_bytes;
+    size_t lo = 0, hi = entries.size() / stride;
     while (lo < hi) {
       size_t mid = lo + (hi - lo) / 2;
-      if (Address(sizes_.data() + mid * kEntrySize) < address)
+      if (Address(entries.data() + mid * stride) < address)
         lo = mid + 1;
       else
         hi = mid;
     }
-    if (lo == sizes_.size() / kEntrySize ||
-        Address(sizes_.data() + lo * kEntrySize) != address)
+    if (lo == entries.size() / stride ||
+        Address(entries.data() + lo * stride) != address)
       return kUnknownBlobRawSize;
-    return DecodeFixed64(sizes_.data() + lo * kEntrySize +
-                         2 * sizeof(uint64_t));
+    return raw_size_entries_.RawSizeAt(lo);
   }
 
  private:
   std::unique_ptr<InternalIterator> input_;
-  // Keep the table reader's map buffer alive without copying its entries.
-  std::shared_ptr<const TableProperties> properties_;
-  Slice sizes_;
+  BlobRawSizeEntries raw_size_entries_;
 };
 }  // namespace
 
@@ -75,21 +71,17 @@ InternalIterator* NewRawSizeIterator(
     InternalIterator* input,
     std::shared_ptr<const TableProperties> properties) {
   if (!properties) return input;
-  const auto& props = properties->user_collected_properties;
-  // Plain SSTs need no wrapper. Legacy SSTs and omitted unknown entries use
-  // the default unknown hint, which the output builder can backfill.
-  auto sizes = props.find(kBlobRawSizeMapProperty);
-  if (sizes == props.end() || sizes->second.empty() ||
-      sizes->second.size() % kEntrySize != 0)
-    return input;
-  const auto& raw_size_entries = sizes->second;
-  for (size_t i = kEntrySize; i < raw_size_entries.size(); i += kEntrySize) {
-    if (Address(raw_size_entries.data() + i) <=
-        Address(raw_size_entries.data() + i - kEntrySize))
+  auto entries = ReadBlobRawSizeEntries(properties);
+  if (!entries.bytes) return input;
+  const auto& bytes = *entries.bytes;
+  const size_t stride = entries.entry_bytes;
+  if (bytes.empty() || bytes.size() % stride != 0) return input;
+  for (size_t i = stride; i < bytes.size(); i += stride) {
+    if (Address(bytes.data() + i) <= Address(bytes.data() + i - stride))
       return input;
   }
   TEST_SYNC_POINT("RawSizeIterator::Created");
-  return new RawSizeIterator(input, std::move(properties), raw_size_entries);
+  return new RawSizeIterator(input, std::move(entries));
 }
 }  // namespace titandb
 }  // namespace rocksdb

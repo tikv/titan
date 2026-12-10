@@ -2256,6 +2256,13 @@ class RawSizePropertiesTest : public TitanDBTest {
         "TitanTableBuilder::ResolveRawSize:ReadBlob", [&](void*) { ++reads_; });
     SyncPoint::GetInstance()->EnableProcessing();
   }
+  void EnableBlobDictionaryIfSupported() {
+#if ZSTD_VERSION_NUMBER >= 10103
+    options_.blob_file_compression = kZSTD;
+    options_.blob_file_compression_options.max_dict_bytes = 4096;
+    options_.blob_file_compression_options.zstd_max_train_bytes = 16384;
+#endif
+  }
   void Seed() {
     for (int batch = 0; batch < 3; ++batch) {
       for (int i = batch * 32; i < (batch + 1) * 32; ++i) {
@@ -2294,16 +2301,11 @@ class RawSizePropertiesTest : public TitanDBTest {
     EXPECT_OK(db_->GetPropertiesOfAllTables(&tables));
     std::vector<uint64_t> sizes;
     for (const auto& table : tables) {
-      auto entry =
-          table.second->user_collected_properties.find(kBlobRawSizeMapProperty);
-      if (entry == table.second->user_collected_properties.end()) {
-        continue;
-      }
-      Slice map(entry->second);
-      EXPECT_EQ(0, map.size() % 24);
-      while (map.size() >= 24) {
-        sizes.push_back(DecodeFixed64(map.data() + 16));
-        map.remove_prefix(24);
+      auto entries = ReadBlobRawSizeEntries(table.second);
+      if (!entries.bytes) continue;
+      EXPECT_EQ(0, entries.bytes->size() % entries.entry_bytes);
+      for (size_t i = 0; i < entries.bytes->size() / entries.entry_bytes; ++i) {
+        sizes.push_back(entries.RawSizeAt(i));
       }
     }
     std::sort(sizes.begin(), sizes.end());
@@ -2319,9 +2321,7 @@ class RawSizePropertiesTest : public TitanDBTest {
 };
 
 TEST_F(RawSizePropertiesTest, FlushAndCompactionReuse) {
-  options_.blob_file_compression = kZSTD;
-  options_.blob_file_compression_options.max_dict_bytes = 4096;
-  options_.blob_file_compression_options.zstd_max_train_bytes = 16384;
+  EnableBlobDictionaryIfSupported();
   Open();
   Seed();
   ASSERT_EQ(0, reads_);
@@ -2341,9 +2341,7 @@ TEST_F(RawSizePropertiesTest, FlushAndCompactionReuse) {
 TEST_F(RawSizePropertiesTest, LevelMergeAndFallbackKeepSizes) {
   options_.level_merge = true;
   options_.level_compaction_dynamic_level_bytes = true;
-  options_.blob_file_compression = kZSTD;
-  options_.blob_file_compression_options.max_dict_bytes = 4096;
-  options_.blob_file_compression_options.zstd_max_train_bytes = 16384;
+  EnableBlobDictionaryIfSupported();
   Open();
   Seed();
   CompactAll();
@@ -2435,7 +2433,8 @@ TEST_F(RawSizePropertiesTest, RecoveryFlushKeepsUnknownSizes) {
     if (before.count(table.first)) continue;
     const auto& props = table.second->user_collected_properties;
     ASSERT_GT(table.second->num_entries, 0);
-    ASSERT_EQ(0, props.count(kBlobRawSizeMapProperty));
+    ASSERT_EQ(0, props.count(kBlobRawSizesProperty));
+    ASSERT_EQ(0, props.count(kZstdBlobRawSizesProperty));
   }
   ASSERT_EQ(known_sizes, Sizes());
   Reopen();  // Omitted lengths remain retryable across another restart.
@@ -2742,7 +2741,8 @@ TEST_F(RawSizePropertiesTest, PlainSSTHasNoRawSizeWork) {
   ASSERT_OK(db_->GetPropertiesOfAllTables(&tables));
   for (const auto& table : tables) {
     const auto& props = table.second->user_collected_properties;
-    ASSERT_EQ(0, props.count(kBlobRawSizeMapProperty));
+    ASSERT_EQ(0, props.count(kBlobRawSizesProperty));
+    ASSERT_EQ(0, props.count(kZstdBlobRawSizesProperty));
     ASSERT_EQ(0, props.count("TitanDB.blob_raw_size_anchors.v1"));
   }
   ASSERT_EQ(0, adapters);
@@ -2782,6 +2782,7 @@ TEST_F(RawSizePropertiesTest, AddressMapSeekAndLegacyProperties) {
   ASSERT_OK(collector.AddUserKeyWithTitanBlobRawSize(
       GenKey(3), values[6], kEntryBlobIndex, 1, 0, kUnknownBlobRawSize));
   auto properties = std::make_shared<TableProperties>();
+  properties->num_entries = keys.size();
   ASSERT_OK(collector.Finish(&properties->user_collected_properties));
   ASSERT_EQ(0, properties->user_collected_properties.count(
                    "TitanDB.blob_raw_sizes.v1"));
@@ -2828,13 +2829,12 @@ TEST_F(RawSizePropertiesTest, AddressMapSeekAndLegacyProperties) {
   ASSERT_EQ(1, destroyed);
 
   auto empty = std::make_shared<TableProperties>();
-  empty->user_collected_properties[kBlobRawSizeMapProperty] = "";
+  empty->user_collected_properties[kBlobRawSizesProperty] = "";
   auto* plain = new VectorIterator(keys, values, &comparator);
   ASSERT_EQ(plain, NewRawSizeIterator(plain, empty));
   delete plain;
   auto bad = std::make_shared<TableProperties>();
-  bad->user_collected_properties[kBlobRawSizeMapProperty] =
-      std::string(8, '\0');
+  bad->user_collected_properties[kBlobRawSizesProperty] = std::string(8, '\0');
   plain = new VectorIterator(keys, values, &comparator);
   ASSERT_EQ(plain, NewRawSizeIterator(plain, bad));
   delete plain;

@@ -62,9 +62,11 @@ Status BlobFileSizeCollector::AddUserKeyWithTitanBlobRawSize(
   if (!s.ok()) return s;
   // Omit unknown lengths so a later rewrite can backfill them. These entries
   // still contribute to the GC file accounting below.
-  if (collect_raw_sizes_ && raw_size != kUnknownBlobRawSize) {
+  // Titan length-prefixes blob values with varint32. Leave any larger
+  // hint (including the unknown sentinel) out of the optional property.
+  if (collect_raw_sizes_ && raw_size <= UINT32_MAX) {
     raw_sizes_.emplace_back(index.file_number, index.blob_handle.offset,
-                            raw_size);
+                            static_cast<uint32_t>(raw_size));
   }
 
   auto iter = blob_files_size_.find(index.file_number);
@@ -84,7 +86,7 @@ Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
     // Sort by address for binary search in the property buffer.
     std::sort(raw_sizes_.begin(), raw_sizes_.end());
     std::string encoded;
-    const std::tuple<uint64_t, uint64_t, uint64_t>* previous = nullptr;
+    const std::tuple<uint64_t, uint64_t, uint32_t>* previous = nullptr;
     for (const auto& entry : raw_sizes_) {
       // Multiple versions can refer to the same blob address.
       if (previous && std::get<0>(*previous) == std::get<0>(entry) &&
@@ -92,10 +94,10 @@ Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
         continue;
       PutFixed64(&encoded, std::get<0>(entry));
       PutFixed64(&encoded, std::get<1>(entry));
-      PutFixed64(&encoded, std::get<2>(entry));
+      PutFixed32(&encoded, std::get<2>(entry));
       previous = &entry;
     }
-    properties->emplace(kBlobRawSizeMapProperty, std::move(encoded));
+    StoreBlobRawSizeEntries(std::move(encoded), properties);
   }
 
   std::string res;

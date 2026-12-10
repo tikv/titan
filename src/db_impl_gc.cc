@@ -101,25 +101,27 @@ Status TitanDBImpl::AsyncInitializeGC(
       TITAN_LOG_INFO(db_options_.info_log,
                      "Titan begin async GC initialization on cf [%s]",
                      cf_handle->GetName().c_str());
-      TablePropertiesCollection collection;
-      // this operation may be slow
-      s = cf.second->GetPropertiesOfAllTables(ReadOptions(), &collection);
-      unref(cf.second);
+      // Pin the same Version for the scan, but release each SST's properties
+      // after extracting its GC counts. Only publish the totals on success.
+      auto* version = cf.second;
+      const auto* storage = version->storage_info();
+      const ReadOptions read_options;
+      std::map<uint64_t, int64_t> blob_file_size_diff;
+      for (int level = 0; level < storage->num_levels() && s.ok(); ++level) {
+        for (auto* file : storage->LevelFiles(level)) {
+          std::shared_ptr<const TableProperties> properties;
+          s = version->GetTableProperties(read_options, &properties, file);
+          if (!s.ok()) break;
+          s = ExtractGCStatsFromTableProperty(properties, true /*to_add*/,
+                                              &blob_file_size_diff);
+          if (!s.ok()) break;
+        }
+      }
+      unref(version);
       if (!s.ok()) {
         MutexLock l(&mutex_);
         this->SetBGError(s);
         return;
-      }
-
-      std::map<uint64_t, int64_t> blob_file_size_diff;
-      for (auto& file : collection) {
-        s = ExtractGCStatsFromTableProperty(file.second, true /*to_add*/,
-                                            &blob_file_size_diff);
-        if (!s.ok()) {
-          MutexLock l(&mutex_);
-          this->SetBGError(s);
-          return;
-        }
       }
 
       mutex_.Lock();
