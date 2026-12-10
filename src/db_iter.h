@@ -124,7 +124,9 @@ class TitanDBIterator : public Iterator {
 
     Status s;
     BlobIndex index;
-    s = DecodeInto(iter_->value(), &index);
+    // A scan needs only the file number and blob handle to fetch the value.
+    // Later formats may append optional fields after that handle.
+    s = DecodeInto(iter_->value(), &index, true /*ignore_extra_bytes*/);
     if (!s.ok()) {
       TITAN_LOG_ERROR(
           info_log_, "Titan iterator: failed to decode blob index %s: %s",
