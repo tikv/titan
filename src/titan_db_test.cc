@@ -1,7 +1,13 @@
 #include <cinttypes>
 #include <unordered_map>
 
+#include "blob_file_iterator.h"
+#include "blob_file_reader.h"
+#include "blob_file_size_collector.h"
 #include "db/db_impl/db_impl.h"
+#include "db/write_batch_internal.h"
+#include "db_impl.h"
+#include "db_iter.h"
 #include "file/filename.h"
 #include "monitoring/statistics_impl.h"
 #include "options/cf_options.h"
@@ -9,15 +15,9 @@
 #include "rocksdb/utilities/debug.h"
 #include "test_util/sync_point.h"
 #include "test_util/testharness.h"
-#include "util/random.h"
-
-#include "blob_file_iterator.h"
-#include "blob_file_reader.h"
-#include "blob_file_size_collector.h"
-#include "db_impl.h"
-#include "db_iter.h"
 #include "titan/db.h"
 #include "titan_fault_injection_test_env.h"
+#include "util/random.h"
 
 namespace rocksdb {
 namespace titandb {
@@ -455,6 +455,39 @@ TEST_F(TitanDBTest, DbIter) {
     iter->Next();
   }
   ASSERT_FALSE(iter->Valid());
+}
+
+TEST_F(TitanDBTest, IteratorAcceptsBlobIndexSuffix) {
+  Open();
+  const std::string value(128, 'v');
+  ASSERT_OK(db_->Put(WriteOptions(), "key", value));
+  Flush();
+  std::vector<KeyVersion> versions;
+  ASSERT_OK(GetAllKeyVersions(db_, "key", "key", 1, &versions));
+  ASSERT_EQ(1U, versions.size());
+  ASSERT_EQ(kTypeTitanBlobIndex, versions.front().type);
+  const auto& index = versions.front().value;
+  ASSERT_GT(index.size(), 1U);
+
+  auto read_with_index = [&](const std::string& encoded, bool valid) {
+    WriteBatch batch;
+    ASSERT_OK(WriteBatchInternal::PutTitanBlobIndex(&batch, 0, "key", encoded));
+    ASSERT_OK(db_->GetRootDB()->Write(WriteOptions(), &batch));
+    TitanReadOptions opts;
+    opts.abort_on_failure = false;
+    std::unique_ptr<Iterator> iter(db_->NewIterator(opts));
+    iter->Seek("key");
+    ASSERT_TRUE(iter->Valid());
+    auto result = iter->value();
+    if (valid) {
+      ASSERT_OK(iter->status());
+      ASSERT_EQ(value, result.ToString());
+    } else {
+      ASSERT_TRUE(iter->status().IsCorruption());
+    }
+  };
+  read_with_index(index + "suffix", true);
+  read_with_index(index.substr(0, index.size() - 1), false);
 }
 
 TEST_F(TitanDBTest, DBIterSeek) {
