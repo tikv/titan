@@ -4,11 +4,11 @@
 #endif
 #include <cinttypes>
 
-#include "rocksdb/options.h"
-
 #include "blob_file_cache.h"
 #include "blob_format.h"
 #include "blob_gc.h"
+#include "blob_raw_size.h"
+#include "rocksdb/options.h"
 #include "titan_stats.h"
 
 namespace rocksdb {
@@ -34,7 +34,11 @@ class BlobStorage {
         file_cache_(_file_cache),
         destroyed_(false),
         stats_(stats),
-        initialized_(initialized) {}
+        initialized_(initialized) {
+    if (_cf_options.enable_blob_raw_size_properties) {
+      raw_size_cache_ = std::make_shared<BlobRawSizeCache>();
+    }
+  }
 
   ~BlobStorage() {
     for (auto& file : files_) {
@@ -53,6 +57,10 @@ class BlobStorage {
   const std::vector<GCScore> gc_score() {
     MutexLock l(&mutex_);
     return gc_score_;
+  }
+
+  const std::shared_ptr<BlobRawSizeCache>& raw_size_cache() const {
+    return raw_size_cache_;
   }
 
   Cache* blob_cache() { return blob_cache_.get(); }
@@ -179,6 +187,7 @@ class BlobStorage {
   bool RemoveFile(uint64_t file_number);
 
   TitanDBOptions db_options_;
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   TitanCFOptions cf_options_;
   MutableTitanCFOptions mutable_cf_options_;
   const uint32_t cf_id_;

@@ -43,6 +43,7 @@ class BlobGCJob {
 
   void UpdateInternalOpStats();
 
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
   BlobGC *blob_gc_;
   DB *base_db_;
   DBImpl *base_db_impl_;

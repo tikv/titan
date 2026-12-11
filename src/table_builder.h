@@ -18,19 +18,30 @@ class TitanTableBuilder : public TableBuilder {
                     const TitanCFOptions& cf_options,
                     std::unique_ptr<TableBuilder> base_builder,
                     std::shared_ptr<BlobFileManager> blob_manager,
-                    std::weak_ptr<BlobStorage> blob_storage, TitanStats* stats,
-                    int merge_level, int target_level)
+                    std::shared_ptr<BlobStorage> blob_storage,
+                    TitanStats* stats, int merge_level, int target_level,
+                    Env::IOPriority backfill_priority)
       : cf_id_(cf_id),
         db_options_(db_options),
         cf_options_(cf_options),
         base_builder_(std::move(base_builder)),
         blob_manager_(blob_manager),
-        blob_storage_(blob_storage),
+        blob_storage_(std::move(blob_storage)),
         stats_(stats),
+        backfill_priority_(backfill_priority),
         target_level_(target_level),
-        merge_level_(merge_level) {}
+        merge_level_(merge_level) {
+    if (!blob_storage_ &&
+        cf_options_.blob_run_mode == TitanBlobRunMode::kNormal) {
+      status_ = Status::ColumnFamilyDropped();
+    }
+  }
 
   void Add(const Slice& key, const Slice& value) override;
+  void AddWithTitanBlobRawSize(const Slice& key, const Slice& value,
+                               uint64_t raw_size) override {
+    AddImpl(key, value, raw_size);
+  }
 
   Status status() const override;
 
@@ -78,8 +89,12 @@ class TitanTableBuilder : public TableBuilder {
   Status GetBlobRecord(const BlobIndex& index, BlobRecord* record,
                        OwnedSlice* buffer);
 
+  void AddImpl(const Slice& key, const Slice& value, uint64_t raw_size);
   void AddBase(const Slice& key, const ParsedInternalKey& parsedKey,
-               const Slice& value);
+               const Slice& value, uint64_t raw_size);
+
+  uint64_t ResolveRawSize(const Slice& value, uint64_t raw_size);
+  void AddWithRawSize(const Slice& key, const Slice& value, uint64_t raw_size);
 
   Status status_;
   uint32_t cf_id_;
@@ -89,13 +104,18 @@ class TitanTableBuilder : public TableBuilder {
   std::unique_ptr<BlobFileHandle> blob_handle_;
   std::shared_ptr<BlobFileManager> blob_manager_;
   std::unique_ptr<BlobFileBuilder> blob_builder_;
-  std::weak_ptr<BlobStorage> blob_storage_;
+  // A dropped CF can still have a builder completing its current entry.
+  std::shared_ptr<BlobStorage> blob_storage_;
   std::vector<
       std::pair<std::shared_ptr<BlobFileMeta>, std::unique_ptr<BlobFileHandle>>>
       finished_blobs_;
+  bool raw_size_read_error_logged_ = false;
+  uint64_t backfill_file_number_ = 0;
+  std::unique_ptr<BlobFilePrefetcher> backfill_prefetcher_;
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;
   TitanStats* stats_;
+  const Env::IOPriority backfill_priority_;
 
   // target level in LSM-Tree for generated SSTs and blob files
   int target_level_;
