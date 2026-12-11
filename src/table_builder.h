@@ -87,8 +87,7 @@ class TitanTableBuilder : public TableBuilder {
   void UpdateInternalOpStats();
 
   Status GetBlobRecord(const BlobIndex& index, BlobRecord* record,
-                       OwnedSlice* buffer,
-                       Env::IOPriority priority = Env::IO_TOTAL);
+                       OwnedSlice* buffer);
 
   void AddImpl(const Slice& key, const Slice& value, uint64_t raw_size);
   void AddBase(const Slice& key, const ParsedInternalKey& parsedKey,
@@ -111,6 +110,8 @@ class TitanTableBuilder : public TableBuilder {
       std::pair<std::shared_ptr<BlobFileMeta>, std::unique_ptr<BlobFileHandle>>>
       finished_blobs_;
   bool raw_size_read_error_logged_ = false;
+  uint64_t backfill_file_number_ = 0;
+  std::unique_ptr<BlobFilePrefetcher> backfill_prefetcher_;
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;
   TitanStats* stats_;
