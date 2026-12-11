@@ -1,7 +1,9 @@
 #include "table_factory.h"
 
 #include "db_impl.h"
+#include "file/writable_file_writer.h"
 #include "raw_size_iterator.h"
+#include "rocksdb/rate_limiter.h"
 #include "table_builder.h"
 
 namespace rocksdb {
@@ -93,10 +95,17 @@ TableBuilder *TitanTableFactory::NewTableBuilder(
         blob_file_set_->GetBlobStorage(options.column_family_id).lock();
   }
 
-  return new TitanTableBuilder(
-      options.column_family_id, db_options_, cf_options,
-      std::move(base_builder), blob_manager_, blob_storage, stats_,
-      std::max(1, num_levels - 2) /* merge level */, options.level_at_creation);
+  Env::IOPriority backfill_priority = Env::IO_TOTAL;
+  if (cf_options.enable_blob_raw_size_properties && db_options_.rate_limiter &&
+      db_options_.rate_limiter->IsRateLimited(RateLimiter::OpType::kRead)) {
+    // RocksDB sets the output file's priority for this flush or compaction.
+    backfill_priority = file->writable_file()->GetIOPriority();
+  }
+  return new TitanTableBuilder(options.column_family_id, db_options_,
+                               cf_options, std::move(base_builder),
+                               blob_manager_, blob_storage, stats_,
+                               std::max(1, num_levels - 2) /* merge level */,
+                               options.level_at_creation, backfill_priority);
 }
 
 }  // namespace titandb

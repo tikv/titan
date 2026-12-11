@@ -13,6 +13,7 @@
 #include "port/port.h"
 #include "raw_size_iterator.h"
 #include "rocksdb/file_system.h"
+#include "rocksdb/rate_limiter.h"
 #include "rocksdb/utilities/debug.h"
 #include "test_util/sync_point.h"
 #include "test_util/testharness.h"
@@ -2263,6 +2264,11 @@ class RawSizePropertiesTest : public TitanDBTest {
     options_.blob_file_compression_options.zstd_max_train_bytes = 16384;
 #endif
   }
+  void EnableReadLimiter() {
+    options_.blob_file_compression = kNoCompression;
+    options_.rate_limiter.reset(NewGenericRateLimiter(
+        64 << 20, 10000, 10, RateLimiter::Mode::kReadsOnly));
+  }
   void Seed() {
     for (int batch = 0; batch < 3; ++batch) {
       for (int i = batch * 32; i < (batch + 1) * 32; ++i) {
@@ -2357,13 +2363,17 @@ TEST_F(RawSizePropertiesTest, LevelMergeAndFallbackKeepSizes) {
 }
 
 TEST_F(RawSizePropertiesTest, LegacyBackfillAndDowngrade) {
+  EnableReadLimiter();
   options_.enable_blob_raw_size_properties = false;
   Open();
   Seed();
   CompactAll();  // Legacy SST is already at bottommost.
   options_.enable_blob_raw_size_properties = true;
   Reopen();
+  const auto before = options_.rate_limiter->GetTotalBytesThrough(Env::IO_LOW);
   CompactAll();
+  ASSERT_GE(options_.rate_limiter->GetTotalBytesThrough(Env::IO_LOW) - before,
+            96 * 1024);
   CheckSingleOutput();
   ASSERT_EQ(96, reads_);
   reads_ = 0;
@@ -2382,6 +2392,7 @@ TEST_F(RawSizePropertiesTest, LegacyBackfillAndDowngrade) {
 }
 
 TEST_F(RawSizePropertiesTest, GCCacheHitEvictionAndWALRecovery) {
+  EnableReadLimiter();
   Open();
   Seed();
   GC();
@@ -2392,8 +2403,11 @@ TEST_F(RawSizePropertiesTest, GCCacheHitEvictionAndWALRecovery) {
   Seed();                // Supply multiple eligible files for the next GC.
   GC();
   GetBlobStorage().lock()->raw_size_cache()->cache->SetCapacity(0);
+  const auto before = options_.rate_limiter->GetTotalBytesThrough(Env::IO_HIGH);
   Flush();
   ASSERT_GT(reads_, 0);
+  ASSERT_GE(options_.rate_limiter->GetTotalBytesThrough(Env::IO_HIGH) - before,
+            static_cast<int64_t>(reads_) * 1024);
   ASSERT_EQ(reads_, BackfillReads());
   ASSERT_EQ(0, BackfillReadFailures());
   CompactAll();

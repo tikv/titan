@@ -162,7 +162,7 @@ uint64_t TitanTableBuilder::ResolveRawSize(const Slice& value,
   uint64_t prev_read = 0, prev_written = 0;
   SavePrevIOBytes(&prev_read, &prev_written);
   RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_BACKFILL_READS);
-  auto s = GetBlobRecord(index, &record, &buffer);
+  auto s = GetBlobRecord(index, &record, &buffer, backfill_priority_);
   UpdateIOBytes(prev_read, prev_written, &io_bytes_read_, &io_bytes_written_);
   TEST_SYNC_POINT_CALLBACK("TitanTableBuilder::ResolveRawSize:Result", &s);
   if (s.ok()) {
@@ -445,8 +445,8 @@ void TitanTableBuilder::UpdateInternalOpStats() {
 }
 
 Status TitanTableBuilder::GetBlobRecord(const BlobIndex& index,
-                                        BlobRecord* record,
-                                        OwnedSlice* buffer) {
+                                        BlobRecord* record, OwnedSlice* buffer,
+                                        Env::IOPriority priority) {
   Status s;
 
   auto it = input_file_prefetchers_.find(index.file_number);
@@ -462,7 +462,8 @@ Status TitanTableBuilder::GetBlobRecord(const BlobIndex& index,
   }
 
   if (s.ok()) {
-    s = it->second->Get(ReadOptions(), index.blob_handle, record, buffer);
+    s = it->second->Get(ReadOptions(), index.blob_handle, record, buffer,
+                        priority);
   }
   return s;
 }

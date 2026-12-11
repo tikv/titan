@@ -19,7 +19,8 @@ class TitanTableBuilder : public TableBuilder {
                     std::unique_ptr<TableBuilder> base_builder,
                     std::shared_ptr<BlobFileManager> blob_manager,
                     std::shared_ptr<BlobStorage> blob_storage,
-                    TitanStats* stats, int merge_level, int target_level)
+                    TitanStats* stats, int merge_level, int target_level,
+                    Env::IOPriority backfill_priority)
       : cf_id_(cf_id),
         db_options_(db_options),
         cf_options_(cf_options),
@@ -27,6 +28,7 @@ class TitanTableBuilder : public TableBuilder {
         blob_manager_(blob_manager),
         blob_storage_(std::move(blob_storage)),
         stats_(stats),
+        backfill_priority_(backfill_priority),
         target_level_(target_level),
         merge_level_(merge_level) {
     if (!blob_storage_ &&
@@ -85,7 +87,8 @@ class TitanTableBuilder : public TableBuilder {
   void UpdateInternalOpStats();
 
   Status GetBlobRecord(const BlobIndex& index, BlobRecord* record,
-                       OwnedSlice* buffer);
+                       OwnedSlice* buffer,
+                       Env::IOPriority priority = Env::IO_TOTAL);
 
   void AddImpl(const Slice& key, const Slice& value, uint64_t raw_size);
   void AddBase(const Slice& key, const ParsedInternalKey& parsedKey,
@@ -111,6 +114,7 @@ class TitanTableBuilder : public TableBuilder {
   std::unordered_map<uint64_t, std::unique_ptr<BlobFilePrefetcher>>
       input_file_prefetchers_;
   TitanStats* stats_;
+  const Env::IOPriority backfill_priority_;
 
   // target level in LSM-Tree for generated SSTs and blob files
   int target_level_;
