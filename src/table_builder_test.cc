@@ -194,6 +194,12 @@ class TableBuilderTest : public testing::Test {
     }
   }
 
+  void RemoveBlobStorage() {
+    MutexLock l(&db_impl_->mutex_);
+    ASSERT_OK(blob_file_set_->MaybeDestroyColumnFamily(0));
+    ASSERT_TRUE(blob_file_set_->GetBlobStorage(0).expired());
+  }
+
   std::string FileNumberToName(const uint64_t file_number) {
     return tmpdir_ + "/" + std::to_string(file_number);
   }
@@ -651,6 +657,27 @@ TEST_F(TableBuilderTest, TargetSize) {
       ASSERT_TRUE(file_size > kTargetBlobFileSize - 1 - kMinBlobSize);
     }
   }
+}
+
+TEST_F(TableBuilderTest, MissingBlobStorageKeepsEntries) {
+  cf_options_.level_merge = true;
+  cf_options_.enable_blob_raw_size = true;
+  Open();
+  // Releasing a CF handle can remove its storage while RocksDB still has work.
+  RemoveBlobStorage();
+  std::unique_ptr<WritableFileWriter> base_file;
+  NewBaseFileWriter(&base_file);
+  std::unique_ptr<TableBuilder> builder;
+  NewTableBuilder(base_file_number_, base_file.get(), &builder,
+                  cf_options_.num_levels - 1);
+
+  std::string index;
+  BlobIndex{kTestFileNumber, {20, 100}}.EncodeTo(&index);
+  builder->Add(InternalKey("a", 1, kTypeValue).Encode(), "small");
+  builder->Add(InternalKey("b", 1, kTypeTitanBlobIndex).Encode(), index);
+  ASSERT_OK(builder->Finish());
+  ASSERT_EQ(2U, builder->NumEntries());
+  BlobFileExists(false);
 }
 
 // Compact a level 0 file to last level, to test level merge is functional and

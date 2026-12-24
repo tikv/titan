@@ -1,5 +1,10 @@
 #include "blob_file_size_collector.h"
 
+#ifdef ZSTD
+#include <zstd.h>
+#endif
+
+#include "raw_size_iterator.h"
 #include "test_util/testharness.h"
 
 namespace rocksdb {
@@ -129,6 +134,7 @@ TEST_F(BlobFileSizeCollectorTest, Basic) {
   std::unique_ptr<TableReader> table_reader;
   NewTableReader(std::move(rfile), &table_reader);
 
+  ASSERT_FALSE(table_reader->HasTitanBlobRawSizes());
   auto table_properties = table_reader->GetTableProperties();
   ASSERT_TRUE(table_properties);
   auto iter = table_properties->user_collected_properties.find(
@@ -143,6 +149,132 @@ TEST_F(BlobFileSizeCollectorTest, Basic) {
 
   ASSERT_EQ(kNumEntries / 2 * 10, result[kFirstFileNumber]);
   ASSERT_EQ(kNumEntries / 2 * 10, result[kSecondFileNumber]);
+}
+
+TEST_F(BlobFileSizeCollectorTest, UnknownSizesDoNotAffectFileAccounting) {
+  for (bool all_unknown : {false, true}) {
+    BlobFileSizeCollector collector;
+    const std::optional<uint64_t> lengths[] = {0, std::nullopt, UINT32_MAX,
+                                               uint64_t{UINT32_MAX} + 1};
+    for (uint64_t i = 0; i < 4; ++i) {
+      std::string value;
+      BlobIndex{1, {i * 10, 10}}.EncodeTo(&value);
+      if (all_unknown || !lengths[i]) {
+        ASSERT_OK(collector.AddUserKey("key", value, kEntryBlobIndex, 0, 0));
+      } else {
+        ASSERT_OK(collector.AddUserKeyWithTitanBlobRawSize(
+            "key", value, kEntryBlobIndex, 0, 0, *lengths[i]));
+      }
+    }
+    UserCollectedProperties properties;
+    auto block = collector.FinishTitanBlobRawSizes();
+    ASSERT_OK(collector.Finish(&properties));
+    ASSERT_EQ(1, properties.size());
+    Slice encoded(properties.at(BlobFileSizeCollector::kPropertiesName));
+    std::map<uint64_t, uint64_t> file_sizes;
+    ASSERT_TRUE(BlobFileSizeCollector::Decode(&encoded, &file_sizes));
+    ASSERT_EQ(40, file_sizes.at(1));
+    auto entries = DecodeBlobRawSizeBlock(block, 4);
+    if (all_unknown) {
+      ASSERT_TRUE(entries.empty());
+    } else {
+      ASSERT_EQ(40, entries.size());
+      ASSERT_EQ(0, DecodeFixed32(entries.data() + 16));
+      ASSERT_EQ(20, DecodeFixed64(entries.data() + 28));
+      ASSERT_EQ(UINT32_MAX, DecodeFixed32(entries.data() + 36));
+    }
+  }
+}
+
+TEST_F(BlobFileSizeCollectorTest, RawSizeBlock) {
+  constexpr uint64_t kNumEntries = 256;
+  std::string entries;
+  for (uint64_t i = 0; i < kNumEntries; ++i) {
+    PutFixed64(&entries, 7);
+    PutFixed64(&entries, i * 100);
+    PutFixed32(&entries, 4096);
+  }
+  auto block = EncodeBlobRawSizeBlock(entries);
+  ASSERT_EQ(entries, DecodeBlobRawSizeBlock(block, kNumEntries));
+  ASSERT_TRUE(DecodeBlobRawSizeBlock(block, kNumEntries - 1).empty());
+  ASSERT_EQ(1, block[0]);
+#if ZSTD_VERSION_NUMBER >= 10300
+  ASSERT_EQ(kZSTD, block[1]);
+  ASSERT_LT(block.size(), entries.size());
+#else
+  ASSERT_EQ(kNoCompression, block[1]);
+#endif
+  block.pop_back();
+  ASSERT_TRUE(DecodeBlobRawSizeBlock(block, kNumEntries).empty());
+  const std::string single = "abcdefghijklmnopqrst";
+  block = EncodeBlobRawSizeBlock(single);
+  ASSERT_EQ(1, block[0]);
+  ASSERT_EQ(kNoCompression, block[1]);
+  ASSERT_EQ(single, block.substr(2));
+  ASSERT_EQ(single, DecodeBlobRawSizeBlock(block, 1));
+  ASSERT_TRUE(DecodeBlobRawSizeBlock(block.substr(0, 1), 1).empty());
+  block[0] = 2;
+  ASSERT_TRUE(DecodeBlobRawSizeBlock(block, 1).empty());
+  block[0] = 1;
+  block[1] = 42;
+  ASSERT_TRUE(DecodeBlobRawSizeBlock(block, 1).empty());
+}
+
+TEST_F(BlobFileSizeCollectorTest, AddressMapSeek) {
+  std::unique_ptr<WritableFileWriter> file;
+  NewFileWriter(&file);
+  std::unique_ptr<TableBuilder> builder;
+  NewTableBuilder(file.get(), &builder);
+  auto add = [&](const char* key, int seq, BlobIndex index,
+                 std::optional<uint32_t> size) {
+    std::string value;
+    index.EncodeTo(&value);
+    InternalKey ikey(key, seq, kTypeTitanBlobIndex);
+    if (size) {
+      builder->AddWithTitanBlobRawSize(ikey.Encode(), value, *size);
+    } else {
+      builder->Add(ikey.Encode(), value);
+    }
+  };
+  // Key order differs from address order. Two versions share an offset
+  // in different files, and a later reference lacks its own size hint.
+  add("a", 2, {2, {10, 4}}, 0);
+  add("a", 1, {1, {10, 4}}, UINT32_MAX);
+  builder->Add(InternalKey("b", 1, kTypeValue).Encode(), "inline");
+  add("c", 1, {1, {20, 4}}, std::nullopt);
+  add("d", 1, {1, {30, 4}}, 303);
+  add("e", 1, {2, {10, 4}}, std::nullopt);
+  ASSERT_OK(builder->Finish());
+  ASSERT_OK(file->Close());
+
+  std::unique_ptr<RandomAccessFileReader> rfile;
+  NewFileReader(&rfile);
+  std::unique_ptr<TableReader> reader;
+  NewTableReader(std::move(rfile), &reader);
+  ReadOptions ro;
+  auto* input = reader->NewIterator(ro, nullptr, nullptr, false,
+                                    TableReaderCaller::kUncategorized);
+  bool released = false;
+  input->RegisterCleanup(
+      [](void* flag, void*) { *static_cast<bool*>(flag) = true; }, &released,
+      nullptr);
+  std::unique_ptr<InternalIterator> iter(
+      NewRawSizeIterator(input, *reader, Env::IO_LOW));
+  iter->Seek(InternalKey("d", 1, kTypeTitanBlobIndex).Encode());
+  ASSERT_TRUE(iter->Valid());
+  ASSERT_EQ(303, iter->GetTitanBlobRawSize());
+  iter->SeekToFirst();
+  const std::optional<uint32_t> expected[] = {
+      0, UINT32_MAX, std::nullopt, std::nullopt, 303, 0};
+  for (auto size : expected) {
+    ASSERT_TRUE(iter->Valid());
+    ASSERT_EQ(size, iter->GetTitanBlobRawSize());
+    iter->Next();
+  }
+  ASSERT_FALSE(iter->Valid());
+  ASSERT_OK(iter->status());
+  iter.reset();
+  ASSERT_TRUE(released);
 }
 
 }  // namespace titandb

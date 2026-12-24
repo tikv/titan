@@ -74,6 +74,12 @@ struct ImmutableTitanCFOptions;
 struct MutableTitanCFOptions;
 
 struct TitanCFOptions : public ColumnFamilyOptions {
+  // Persist raw blob sizes in SSTs. Backfill may read existing blobs.
+  bool enable_blob_raw_size = false;
+  // Allow extra blob reads during bounded manual repair and startup recovery.
+  // Only effective when enable_blob_raw_size is true.
+  bool enable_blob_raw_size_backfill = true;
+
   // The smallest value to store in blob files. Value smaller than
   // this threshold will be inlined in base DB.
   //
@@ -197,7 +203,8 @@ struct ImmutableTitanCFOptions {
   ImmutableTitanCFOptions() : ImmutableTitanCFOptions(TitanCFOptions()) {}
 
   explicit ImmutableTitanCFOptions(const TitanCFOptions& opts)
-      : blob_file_target_size(opts.blob_file_target_size),
+      : enable_blob_raw_size(opts.enable_blob_raw_size),
+        blob_file_target_size(opts.blob_file_target_size),
         blob_cache(opts.blob_cache),
         max_gc_batch_size(opts.max_gc_batch_size),
         min_gc_batch_size(opts.min_gc_batch_size),
@@ -205,6 +212,7 @@ struct ImmutableTitanCFOptions {
         level_merge(opts.level_merge),
         skip_value_in_compaction_filter(opts.skip_value_in_compaction_filter) {}
 
+  bool enable_blob_raw_size;
   uint64_t blob_file_target_size;
 
   std::shared_ptr<Cache> blob_cache;
@@ -227,11 +235,13 @@ struct MutableTitanCFOptions {
   MutableTitanCFOptions() : MutableTitanCFOptions(TitanCFOptions()) {}
 
   explicit MutableTitanCFOptions(const TitanCFOptions& opts)
-      : blob_run_mode(opts.blob_run_mode),
+      : enable_blob_raw_size_backfill(opts.enable_blob_raw_size_backfill),
+        blob_run_mode(opts.blob_run_mode),
         min_blob_size(opts.min_blob_size),
         blob_file_compression(opts.blob_file_compression),
         blob_file_discardable_ratio(opts.blob_file_discardable_ratio) {}
 
+  bool enable_blob_raw_size_backfill;
   TitanBlobRunMode blob_run_mode;
   uint64_t min_blob_size;
   CompressionType blob_file_compression;

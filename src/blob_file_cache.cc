@@ -83,7 +83,10 @@ Status BlobFileCache::GetBlobFileReaderHandle(uint64_t file_number,
     if (db_options_.advise_random_on_open) {
       f->Hint(FSRandomAccessFile::kRandom);
     }
-    file.reset(new RandomAccessFileReader(std::move(f), file_name));
+    file.reset(new RandomAccessFileReader(
+        std::move(f), file_name, nullptr /*clock*/, nullptr /*io_tracer*/,
+        nullptr /*stats*/, 0 /*hist_type*/, nullptr /*file_read_hist*/,
+        env_options_.rate_limiter));
   }
 
   std::unique_ptr<BlobFileReader> reader;

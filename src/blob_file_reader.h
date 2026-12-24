@@ -28,7 +28,8 @@ class BlobFileReader {
   // of the record is stored in the value slice underlying, so the value slice
   // must be valid when the record is used.
   Status Get(const ReadOptions& options, const BlobHandle& handle,
-             BlobRecord* record, OwnedSlice* buffer);
+             BlobRecord* record, OwnedSlice* buffer,
+             Env::IOPriority priority = Env::IO_TOTAL);
 
  private:
   friend class BlobFilePrefetcher;
@@ -59,7 +60,8 @@ class BlobFilePrefetcher : public Cleanable {
   BlobFilePrefetcher(BlobFileReader* reader) : reader_(reader) {}
 
   Status Get(const ReadOptions& options, const BlobHandle& handle,
-             BlobRecord* record, OwnedSlice* buffer);
+             BlobRecord* record, OwnedSlice* buffer,
+             Env::IOPriority priority = Env::IO_TOTAL);
 
  private:
   BlobFileReader* reader_;

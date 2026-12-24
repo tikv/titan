@@ -9,6 +9,7 @@
 #include "blob_file_manager.h"
 #include "blob_file_set.h"
 #include "blob_gc.h"
+#include "blob_raw_size.h"
 #include "titan/options.h"
 #include "titan_stats.h"
 #include "version_edit.h"
@@ -43,6 +44,8 @@ class BlobGCJob {
 
   void UpdateInternalOpStats();
 
+  std::shared_ptr<BlobRawSizeCache> raw_size_cache_;
+  BlobRawSizeCache::Batch raw_size_batch_;
   BlobGC *blob_gc_;
   DB *base_db_;
   DBImpl *base_db_impl_;

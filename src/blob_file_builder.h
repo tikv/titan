@@ -1,12 +1,13 @@
 #pragma once
 
-#include "file/writable_file_writer.h"
-#include "table/meta_blocks.h"
-#include "util/autovector.h"
-#include "util/compression.h"
+#include <optional>
 
 #include "blob_format.h"
+#include "file/writable_file_writer.h"
+#include "table/meta_blocks.h"
 #include "titan/options.h"
+#include "util/autovector.h"
+#include "util/compression.h"
 
 namespace rocksdb {
 namespace titandb {
@@ -59,6 +60,7 @@ class BlobFileBuilder {
     std::string key;  // original internal key
     BlobIndex original_blob_index;
     BlobIndex new_blob_index;
+    std::optional<uint32_t> raw_value_size;
     bool has_value = false;
     std::string value;
   };

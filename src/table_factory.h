@@ -2,10 +2,10 @@
 
 #include <atomic>
 
-#include "rocksdb/table.h"
-
 #include "blob_file_manager.h"
 #include "blob_file_set.h"
+#include "rocksdb/table.h"
+#include "table/internal_iterator.h"
 #include "titan/options.h"
 #include "titan_stats.h"
 
@@ -40,6 +40,11 @@ class TitanTableFactory : public TableFactory {
       std::unique_ptr<TableReader>* result,
       bool prefetch_index_and_filter_in_cache = true) const override;
 
+  InternalIterator* WrapCompactionIterator(InternalIterator* input,
+                                           const TableReader& reader,
+                                           const ReadOptions& options,
+                                           Arena* arena) const override;
+
   TableBuilder* NewTableBuilder(const TableBuilderOptions& options,
                                 WritableFileWriter* file) const override;
 
@@ -47,6 +52,8 @@ class TitanTableFactory : public TableFactory {
     db_mutex_->AssertHeld();
     mutable_cf_options_ = mutable_cf_options;
   }
+
+  void SetRecovering(bool recovering) { recovering_ = recovering; }
 
   bool IsDeleteRangeSupported() const override {
     return base_factory_->IsDeleteRangeSupported();
@@ -62,6 +69,7 @@ class TitanTableFactory : public TableFactory {
   port::Mutex* db_mutex_;
   BlobFileSet* blob_file_set_;
   TitanStats* stats_;
+  std::atomic<bool> recovering_{false};
 };
 
 }  // namespace titandb

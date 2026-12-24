@@ -287,6 +287,8 @@ Status TitanDBImpl::OpenImpl(const std::vector<TitanCFDescriptor>& descs,
     titan_table_factories.push_back(std::make_shared<TitanTableFactory>(
         db_options_, desc.options, blob_manager_, &mutex_, blob_file_set_.get(),
         stats_.get()));
+    // Recovery may flush during WAL replay or in AsyncInitializeGC below.
+    titan_table_factories.back()->SetRecovering(true);
     cf_opts.table_factory = titan_table_factories.back();
     if (cf_opts.compaction_filter != nullptr ||
         cf_opts.compaction_filter_factory != nullptr) {
@@ -357,6 +359,7 @@ Status TitanDBImpl::OpenImpl(const std::vector<TitanCFDescriptor>& descs,
   if (!s.ok()) {
     return s;
   }
+  for (auto& factory : titan_table_factories) factory->SetRecovering(false);
   // Enable compaction and background tasks after blob file set is opened.
   db_->EnableAutoCompaction(cf_with_compaction);
   StartBackgroundTasks();
@@ -1103,7 +1106,13 @@ Status TitanDBImpl::ExtractTitanCfOptions(
   for (auto it = new_options.begin(); it != new_options.end();) {
     const std::string& name = it->first;
     const std::string& value = it->second;
-    if (name == "blob_run_mode") {
+    if (name == "enable_blob_raw_size_backfill") {
+      if (value != "true" && value != "false")
+        return Status::InvalidArgument(name, value);
+      mutable_cf_options.enable_blob_raw_size_backfill = value == "true";
+      it = new_options.erase(it);
+      changed = true;
+    } else if (name == "blob_run_mode") {
       auto run_mode_mapping_pos = blob_run_mode_string_map.find(value);
       if (run_mode_mapping_pos == blob_run_mode_string_map.end()) {
         return Status::InvalidArgument("No blob_run_mode defined for " + value);
@@ -1277,6 +1286,9 @@ void TitanDBImpl::OnFlushCompleted(const FlushJobInfo& flush_job_info) {
                       flush_job_info.job_id, flush_job_info.cf_id);
       assert(false);
       return;
+    }
+    if (const auto& cache = blob_storage->raw_size_cache()) {
+      cache->OnFlushCompleted(flush_job_info.largest_seqno);
     }
     for (const auto& file_diff : blob_file_size_diff) {
       uint64_t file_number = file_diff.first;

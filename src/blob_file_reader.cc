@@ -130,12 +130,14 @@ BlobFileReader::BlobFileReader(const TitanCFOptions& options,
 
 Status BlobFileReader::Get(const ReadOptions& _options,
                            const BlobHandle& handle, BlobRecord* record,
-                           OwnedSlice* buffer) {
+                           OwnedSlice* buffer, Env::IOPriority priority) {
   TEST_SYNC_POINT("BlobFileReader::Get");
   Slice blob;
   CacheAllocationPtr ubuf =
       AllocateBlock(handle.size, options_.memory_allocator());
-  Status s = file_->Read(IOOptions(), handle.offset, handle.size, &blob,
+  IOOptions io_options;
+  io_options.rate_limiter_priority = priority;
+  Status s = file_->Read(io_options, handle.offset, handle.size, &blob,
                          ubuf.get(), nullptr /*aligned_buf*/);
   if (!s.ok()) {
     return s;
@@ -160,7 +162,12 @@ Status BlobFileReader::Get(const ReadOptions& _options,
 
 Status BlobFilePrefetcher::Get(const ReadOptions& options,
                                const BlobHandle& handle, BlobRecord* record,
-                               OwnedSlice* buffer) {
+                               OwnedSlice* buffer, Env::IOPriority priority) {
+  // Prefetch bypasses the rate limiter. Read only the requested record when
+  // the backfill uses a read budget.
+  if (priority != Env::IO_TOTAL) {
+    return reader_->Get(options, handle, record, buffer, priority);
+  }
   if (handle.offset == last_offset_) {
     last_offset_ = handle.offset + handle.size;
     if (handle.offset + handle.size > readahead_limit_) {

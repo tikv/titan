@@ -1,5 +1,7 @@
 #include "blob_file_size_collector.h"
 
+#include <algorithm>
+
 #include "base_db_listener.h"
 
 namespace rocksdb {
@@ -43,18 +45,18 @@ bool BlobFileSizeCollector::Decode(
   return true;
 }
 
-Status BlobFileSizeCollector::AddUserKey(const Slice& /* key */,
-                                         const Slice& value, EntryType type,
-                                         SequenceNumber /* seq */,
-                                         uint64_t /* file_size */) {
-  if (type != kEntryBlobIndex) {
-    return Status::OK();
-  }
-
+Status BlobFileSizeCollector::AddEntry(const Slice& value, EntryType type,
+                                       std::optional<uint32_t> raw_size) {
+  if (type != kEntryBlobIndex) return Status::OK();
   BlobIndex index;
-  auto s = index.DecodeFrom(const_cast<Slice*>(&value));
-  if (!s.ok()) {
-    return s;
+  Slice copy = value;
+  auto s = index.DecodeFrom(&copy);
+  if (!s.ok()) return s;
+  // Omit unknown lengths so a later rewrite can backfill them. These entries
+  // still contribute to the GC file accounting below.
+  if (raw_size) {
+    raw_sizes_.emplace_back(index.file_number, index.blob_handle.offset,
+                            *raw_size);
   }
 
   auto iter = blob_files_size_.find(index.file_number);
@@ -67,11 +69,28 @@ Status BlobFileSizeCollector::AddUserKey(const Slice& /* key */,
   return Status::OK();
 }
 
-Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
-  if (blob_files_size_.empty()) {
-    return Status::OK();
+std::string BlobFileSizeCollector::FinishTitanBlobRawSizes() {
+  if (raw_sizes_.empty()) return {};
+  // Entries arrive in key order, which GC can decouple from blob addresses.
+  // Sort by address for binary search in the meta block.
+  std::sort(raw_sizes_.begin(), raw_sizes_.end());
+  std::string encoded;
+  const std::tuple<uint64_t, uint64_t, uint32_t>* previous = nullptr;
+  for (const auto& entry : raw_sizes_) {
+    // Multiple versions can refer to the same blob address.
+    if (previous && std::get<0>(*previous) == std::get<0>(entry) &&
+        std::get<1>(*previous) == std::get<1>(entry))
+      continue;
+    PutFixed64(&encoded, std::get<0>(entry));
+    PutFixed64(&encoded, std::get<1>(entry));
+    PutFixed32(&encoded, std::get<2>(entry));
+    previous = &entry;
   }
+  return EncodeBlobRawSizeBlock(std::move(encoded));
+}
 
+Status BlobFileSizeCollector::Finish(UserCollectedProperties* properties) {
+  if (blob_files_size_.empty()) return Status::OK();
   std::string res;
   bool ok __attribute__((__unused__)) = Encode(blob_files_size_, &res);
   assert(ok);

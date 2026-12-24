@@ -128,6 +128,10 @@ BlobGCJob::~BlobGCJob() {
 }
 
 Status BlobGCJob::Prepare() {
+  auto storage =
+      blob_file_set_->GetBlobStorage(blob_gc_->column_family_handle()->GetID())
+          .lock();
+  if (storage) raw_size_cache_ = storage->raw_size_cache();
   SavePrevIOBytes(&prev_bytes_read_, &prev_bytes_written_);
   return Status::OK();
 }
@@ -304,6 +308,12 @@ void BlobGCJob::BatchWriteNewIndices(BlobFileBuilder::OutContexts& contexts,
     *s = ParseInternalKey(ctx->key, &ikey, false /*log_err_key*/);
     if (!s->ok()) {
       return;
+    }
+    if (raw_size_cache_ && ctx->raw_value_size) {
+      auto& entries = raw_size_batch_[blob_index.file_number];
+      const auto offset = blob_index.blob_handle.offset;
+      assert(entries.empty() || entries.back().offset < offset);
+      entries.push_back({offset, *ctx->raw_value_size});
     }
     blob_index.EncodeTo(&index_entry);
     // Store WriteBatch for rewriting new Key-Index pairs to LSM
@@ -496,6 +506,9 @@ Status BlobGCJob::RewriteValidKeyToLSM() {
 
   std::unordered_map<uint64_t, uint64_t>
       dropped;  // blob_file_number -> dropped_size
+  // Flush can see a new index before WriteWithCallback returns.
+  if (!raw_size_batch_.empty()) raw_size_cache_->BeginJob(raw_size_batch_);
+  SequenceNumber last_write = 0;
   for (auto& write_batch : rewrite_batches_) {
     if (blob_gc_->GetColumnFamilyData()->IsDropped()) {
       s = Status::Aborted("Column family drop");
@@ -505,10 +518,13 @@ Status BlobGCJob::RewriteValidKeyToLSM() {
       s = Status::ShutdownInProgress();
       break;
     }
-    s = db_impl->WriteWithCallback(wo, &write_batch.first, &write_batch.second);
     const auto& new_blob_index = write_batch.second.new_blob_index();
+    s = db_impl->WriteWithCallback(wo, &write_batch.first, &write_batch.second);
     if (s.ok()) {
       if (new_blob_index.blob_handle.size > 0) {
+        if (raw_size_cache_) {
+          last_write = WriteBatchInternal::Sequence(&write_batch.first);
+        }
         // Rewritten as blob record.
         // count written bytes for new blob index.
         metrics_.gc_bytes_written += write_batch.first.GetDataSize();
@@ -533,6 +549,14 @@ Status BlobGCJob::RewriteValidKeyToLSM() {
     }
     // count read bytes in write callback
     metrics_.gc_bytes_read += write_batch.second.read_bytes();
+  }
+  // Even a partially failed job can have indexes waiting for flush.
+  if (!raw_size_batch_.empty()) {
+    auto evicted = raw_size_cache_->FinishJob(raw_size_batch_, last_write);
+    if (evicted) {
+      RecordTick(statistics(stats_), TITAN_BLOB_RAW_SIZE_CACHE_EVICTIONS,
+                 evicted);
+    }
   }
   if (s.IsBusy()) {
     s = Status::OK();

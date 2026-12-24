@@ -33,6 +33,8 @@ TitanCFOptions::TitanCFOptions(const ColumnFamilyOptions& cf_opts,
                                const ImmutableTitanCFOptions& immutable_opts,
                                const MutableTitanCFOptions& mutable_opts)
     : ColumnFamilyOptions(cf_opts),
+      enable_blob_raw_size(immutable_opts.enable_blob_raw_size),
+      enable_blob_raw_size_backfill(mutable_opts.enable_blob_raw_size_backfill),
       min_blob_size(mutable_opts.min_blob_size),
       blob_file_compression(mutable_opts.blob_file_compression),
       blob_file_target_size(immutable_opts.blob_file_target_size),
@@ -48,6 +50,10 @@ TitanCFOptions::TitanCFOptions(const ColumnFamilyOptions& cf_opts,
       enable_punch_hole_gc(immutable_opts.enable_punch_hole_gc) {}
 
 void TitanCFOptions::Dump(Logger* logger) const {
+  TITAN_LOG_HEADER(logger, "TitanCFOptions.enable_blob_raw_size: %d",
+                   static_cast<int>(enable_blob_raw_size));
+  TITAN_LOG_HEADER(logger, "TitanCFOptions.enable_blob_raw_size_backfill: %d",
+                   static_cast<int>(enable_blob_raw_size_backfill));
   TITAN_LOG_HEADER(logger,
                    "TitanCFOptions.min_blob_size                : %" PRIu64,
                    min_blob_size);
@@ -100,6 +106,7 @@ void TitanCFOptions::Dump(Logger* logger) const {
 
 void TitanCFOptions::UpdateMutableOptions(
     const MutableTitanCFOptions& new_options) {
+  enable_blob_raw_size_backfill = new_options.enable_blob_raw_size_backfill;
   blob_run_mode = new_options.blob_run_mode;
   min_blob_size = new_options.min_blob_size;
   blob_file_compression = new_options.blob_file_compression;
