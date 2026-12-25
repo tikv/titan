@@ -58,7 +58,8 @@ void BlobEncoder::EncodeSlice(const Slice& record) {
 }
 
 Status BlobDecoder::DecodeHeader(Slice* src) {
-  if (!GetFixed32(src, &crc_)) {
+  // The CRC below reads the rest of the fixed-size header.
+  if (src->size() < kRecordHeaderSize || !GetFixed32(src, &crc_)) {
     return Status::Corruption("BlobHeader");
   }
   header_crc_ = crc32c::Value(src->data(), kRecordHeaderSize - 4);
@@ -77,6 +78,10 @@ Status BlobDecoder::DecodeRecord(Slice* src, BlobRecord* record,
                                  MemoryAllocator* allocator) {
   TEST_SYNC_POINT_CALLBACK("BlobDecoder::DecodeRecord", &crc_);
 
+  // The CRC covers the length itself, so bound it before computing the CRC.
+  if (record_size_ > src->size()) {
+    return Status::Corruption("Truncated blob record");
+  }
   Slice input(src->data(), record_size_);
   src->remove_prefix(record_size_);
   uint32_t crc = crc32c::Extend(header_crc_, input.data(), input.size());

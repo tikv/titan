@@ -18,6 +18,27 @@ TEST(BlobFormatTest, BlobRecord) {
   CheckCodec(input);
 }
 
+TEST(BlobFormatTest, TruncatedBlobRecord) {
+  BlobEncoder encoder(kNoCompression);
+  encoder.EncodeRecord(BlobRecord{"key", "value"});
+  BlobDecoder decoder;
+  Slice header = encoder.GetHeader();
+  Slice short_header(header.data(), header.size() - 1);
+  ASSERT_TRUE(decoder.DecodeHeader(&short_header).IsCorruption());
+  ASSERT_EQ(header.size() - 1, short_header.size());
+
+  // GC reads the header and payload separately. A complete header is valid
+  // on its own, but a short payload must be rejected before consuming it.
+  ASSERT_OK(decoder.DecodeHeader(&header));
+  Slice payload = encoder.GetRecord();
+  Slice short_payload(payload.data(), payload.size() - 1);
+  BlobRecord record;
+  OwnedSlice buffer;
+  ASSERT_TRUE(
+      decoder.DecodeRecord(&short_payload, &record, &buffer).IsCorruption());
+  ASSERT_EQ(payload.size() - 1, short_payload.size());
+}
+
 TEST(BlobFormatTest, BlobHandle) {
   BlobHandle input;
   CheckCodec(input);
